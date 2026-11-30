@@ -34,11 +34,11 @@ native code of its own.
 ## 2. Add the packages
 
 ```sh
-npm install @strybok/capacitor@^0.5.0 @capacitor/app
+npm install @strybok/capacitor@^0.6.0 @capacitor/app
 npx cap sync
 ```
 
-This guide describes 0.5.0. Peer dependencies: `@capacitor/core` and `@capacitor/app`, version
+This guide describes 0.6.0. Peer dependencies: `@capacitor/core` and `@capacitor/app`, version
 5 or newer.
 
 ## 3. Native setup
@@ -349,7 +349,7 @@ dropping it.
 
 After a link is delivered the SDK sends one best-effort `app_open` event
 (`POST /v1/public/events`) containing a random event id, the link id, the platform
-(`ios`/`android`), the SDK version (`0.5.0+capacitor`) and the link's campaign values when it has
+(`ios`/`android`), the SDK version (`0.6.0+capacitor`) and the link's campaign values when it has
 any, and no device identifiers. It never
 delays navigation and all failures are ignored. Disable it with `reportAppOpens: false`.
 

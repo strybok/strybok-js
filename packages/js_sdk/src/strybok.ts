@@ -338,8 +338,13 @@ export class Strybok {
       );
     }
     // Of the query only the campaign parameters (and with `parameterLinks` the configured payload
-    // keys) are sent; the rest and the fragment are not needed and may hold private data.
-    const endpoint = `${this.apiBaseUrl}/v1/public/resolve?url=${encodeURIComponent(parts.lookupUrl)}`;
+    // keys) are sent; the rest and the fragment are not needed and may hold private data. The
+    // lookup travels in the body, never in the request URL: a path can hold a secret (an access
+    // token), and request URLs end up in proxy and platform logs.
+    const endpoint = `${this.apiBaseUrl}/v1/public/resolve`;
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+    // Built once: every retry sends exactly the same body.
+    const body = JSON.stringify({ url: parts.lookupUrl });
 
     let lastError: StrybokError | null = null;
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
@@ -347,11 +352,7 @@ export class Strybok {
       this.checkNotDisposed();
       let result: HttpResult;
       try {
-        result = await this.send(
-          endpoint,
-          { method: 'GET', headers: { Accept: 'application/json' } },
-          true,
-        );
+        result = await this.send(endpoint, { method: 'POST', headers, body }, true);
       } catch (error) {
         this.checkNotDisposed();
         lastError =

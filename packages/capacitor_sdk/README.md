@@ -105,7 +105,7 @@ device. Guide with the app-side code, costs and limits:
 ## Install
 
 ```sh
-npm install @strybok/capacitor@^0.5.0
+npm install @strybok/capacitor@^0.6.0
 ```
 
 ## Development

@@ -250,9 +250,9 @@ export interface StrybokOptions {
 
   /**
    * Extra attempts after a timeout, network error or 5xx, and for `createLink` after a
-   * `409 IDEMPOTENCY_KEY_IN_USE`. Resolving is an idempotent GET, and every attempt of one
-   * `createLink` call sends the same `Idempotency-Key`, so retrying is safe. Other 4xx
-   * responses are never retried. Default 2.
+   * `409 IDEMPOTENCY_KEY_IN_USE`. Resolving only reads (it is a POST just to keep the link out of
+   * the request URL), and every attempt of one `createLink` call sends the same
+   * `Idempotency-Key`, so retrying is safe. Other 4xx responses are never retried. Default 2.
    */
   maxRetries?: number;
 
@@ -276,7 +276,7 @@ export interface StrybokOptions {
 
   /**
    * Overrides the SDK version sent with `app_open` events. Meant for adapters built on this core
-   * (they append their name, e.g. `0.5.0+react-native`); at most 32 characters of `[0-9A-Za-z.+-]`.
+   * (they append their name, e.g. `0.6.0+react-native`); at most 32 characters of `[0-9A-Za-z.+-]`.
    */
   sdkVersion?: string;
 

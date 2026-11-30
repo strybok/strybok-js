@@ -30,7 +30,7 @@ import { toStrybokPlatform } from '../src/platform.js';
 import { FakeLinkSource } from '../src/testing.js';
 import { Linking, Platform } from './fakes/react-native.js';
 import { render } from './fakes/react.js';
-import { apiBaseUrl, fakeApi, host, invite, settle } from './helpers.js';
+import { apiBaseUrl, fakeApi, host, invite, lookupOf, resolveEndpoint, settle } from './helpers.js';
 
 const instances: Strybok[] = [];
 
@@ -150,7 +150,8 @@ describe('createStrybok', () => {
         isProbabilisticMatch: false,
       },
     ]);
-    expect(api.resolves).toHaveLength(1);
+    expect(api.resolves).toEqual([resolveEndpoint]);
+    expect(api.lookups).toEqual([invite]);
     expect(await strybok.getInitialLink()).toBeNull();
   });
 
@@ -221,7 +222,9 @@ describe('createStrybok', () => {
         linkId: 'link_1',
         appId: 'app_1',
         routePath: '/p/invite777',
-        ...(url.includes('utm_source') && { campaign: { source: 'instagram', medium: 'social' } }),
+        ...(lookupOf(init).includes('utm_source') && {
+          campaign: { source: 'instagram', medium: 'social' },
+        }),
       });
       return Promise.resolve({ status: 200, text: () => Promise.resolve(body) });
     };
@@ -238,9 +241,24 @@ describe('createStrybok', () => {
     expect(received[0]!.url).toBe(Linking.initialUrl);
 
     const resolves = requests.filter((request) => request.url.includes('/v1/public/resolve'));
-    expect(resolves.map((request) => request.url)).toEqual([
-      `${apiBaseUrl}/v1/public/resolve?url=${encodeURIComponent(`${invite}?utm_source=instagram`)}`,
-      `${apiBaseUrl}/v1/public/resolve?url=${encodeURIComponent(invite)}`,
+    const json = { 'Content-Type': 'application/json', Accept: 'application/json' };
+    expect(resolves).toEqual([
+      {
+        url: resolveEndpoint,
+        init: expect.objectContaining({
+          method: 'POST',
+          headers: json,
+          body: `{"url":"${invite}?utm_source=instagram"}`,
+        }) as unknown,
+      },
+      {
+        url: resolveEndpoint,
+        init: expect.objectContaining({
+          method: 'POST',
+          headers: json,
+          body: `{"url":"${invite}"}`,
+        }) as unknown,
+      },
     ]);
     const events = requests
       .filter((request) => request.url.endsWith('/v1/public/events'))
@@ -256,12 +274,12 @@ describe('createStrybok', () => {
     const long = `https://${host}/?link=https%3A%2F%2Fexample.com%2Fproduct%2F42%3Fid%3D7%26secret%3Dx&apn=com.example.app&ofl=x`;
 
     function pathLinkApi() {
-      const resolves: string[] = [];
-      const fetch = (url: string): Promise<FetchResponseLike> => {
+      const resolves: { url: string; method: string; lookup: string }[] = [];
+      const fetch = (url: string, init: FetchRequestInit): Promise<FetchResponseLike> => {
         if (url.endsWith('/v1/public/events')) {
           return Promise.resolve({ status: 202, text: () => Promise.resolve('') });
         }
-        resolves.push(url);
+        resolves.push({ url, method: init.method, lookup: lookupOf(init) });
         const body = JSON.stringify({
           linkId: 'link_kind',
           appId: 'app_1',
@@ -288,10 +306,12 @@ describe('createStrybok', () => {
       Linking.open(long);
       await settle();
       expect(api.resolves).toEqual([
-        `${apiBaseUrl}/v1/public/resolve?url=${encodeURIComponent(`https://${host}/product/42?id=7`)}`,
-        `${apiBaseUrl}/v1/public/resolve?url=${encodeURIComponent(
-          `https://${host}/?link=https%3A%2F%2Fexample.com%2Fproduct%2F42%3Fid%3D7&apn=com.example.app`,
-        )}`,
+        { url: resolveEndpoint, method: 'POST', lookup: `https://${host}/product/42?id=7` },
+        {
+          url: resolveEndpoint,
+          method: 'POST',
+          lookup: `https://${host}/?link=https%3A%2F%2Fexample.com%2Fproduct%2F42%3Fid%3D7&apn=com.example.app`,
+        },
       ]);
       expect(received.map(({ url, routePath, payload }) => ({ url, routePath, payload }))).toEqual([
         { url: path, routePath: '/product/42', payload: { id: '7' } },
@@ -311,7 +331,7 @@ describe('createStrybok', () => {
       Linking.open(`${invite}?id=7&utm_source=mail`);
       await settle();
       expect(api.resolves).toEqual([
-        `${apiBaseUrl}/v1/public/resolve?url=${encodeURIComponent(`${invite}?utm_source=mail`)}`,
+        { url: resolveEndpoint, method: 'POST', lookup: `${invite}?utm_source=mail` },
       ]);
       expect(received).toHaveLength(1);
     });

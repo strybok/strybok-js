@@ -34,10 +34,10 @@ JavaScript, no native module, so there is nothing to link and no Expo config plu
 ## 2. Add the package
 
 ```sh
-npm install @strybok/react-native@^0.5.0
+npm install @strybok/react-native@^0.6.0
 ```
 
-This guide describes 0.5.0. Peer dependencies: `react` and `react-native` 0.65 or newer (the
+This guide describes 0.6.0. Peer dependencies: `react` and `react-native` 0.65 or newer (the
 SDK also falls back to the older `Linking.removeEventListener`). The packages are ESM with an
 `exports` map; Metro resolves the main entry through `main` in any case.
 
@@ -414,7 +414,7 @@ users: links are queued until it mounts.
 
 After a link is delivered the SDK sends one best-effort `app_open` event
 (`POST /v1/public/events`) containing a random event id, the link id, the platform
-(`ios`/`android`), the SDK version (`0.5.0+react-native`) and the link's campaign values when it has
+(`ios`/`android`), the SDK version (`0.6.0+react-native`) and the link's campaign values when it has
 any, and no device identifiers. It never
 delays navigation and all failures are ignored. Disable it with `reportAppOpens: false`.
 

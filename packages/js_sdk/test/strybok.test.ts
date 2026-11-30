@@ -71,15 +71,14 @@ describe('resolveUrl', () => {
 
     expect(api.resolves).toHaveLength(1);
     const request = api.resolves[0]!;
-    expect(request.init.method).toBe('GET');
-    expect(request.init.headers).toEqual({ Accept: 'application/json' });
-    expect(request.init.body).toBeUndefined();
-    expect(request.path).toBe('/v1/public/resolve');
-    expect(request.query).toEqual({ url: `https://${host}/invite777` });
-    expect(request.url).toBe(
-      `${apiBaseUrl}/v1/public/resolve?url=https%3A%2F%2F${host}%2Finvite777`,
-    );
-    expect(request.url).not.toContain('secret');
+    expect(request.init.method).toBe('POST');
+    expect(request.init.headers).toEqual({
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    });
+    expect(request.init.body).toBe(`{"url":"https://${host}/invite777"}`);
+    expect(request.url).toBe(`${apiBaseUrl}/v1/public/resolve`);
+    expect(request.init.body).not.toContain('secret');
     // Explicit resolution is not an app open.
     await settle();
     expect(api.events).toHaveLength(0);
@@ -89,9 +88,36 @@ describe('resolveUrl', () => {
     const api = new Api();
     const sdk = bridge(api, { apiBaseUrl: 'https://example.com/strybok/' });
     await sdk.resolveUrl(invite);
-    expect(api.resolves[0]!.url.startsWith('https://example.com/strybok/v1/public/resolve?')).toBe(
-      true,
-    );
+    expect(api.resolves[0]!.url).toBe('https://example.com/strybok/v1/public/resolve');
+  });
+
+  it('sends the link in a JSON body, never in the request URL', async () => {
+    // A path can hold a secret, such as a gallery's access token, and request URLs end up in
+    // proxy and platform logs.
+    const token = 'Gx7kQ2mZ9pW4';
+    const api = new Api();
+    const sdk = bridge(api, { parameterLinks: { payloadKeys: ['id'] } });
+    for (const [tapped, lookup] of [
+      [`https://${host}/g/${token}?id=7&x=1#top`, `https://${host}/g/${token}?id=7`],
+      [`https://${host}/invite777?utm_source=mail`, `https://${host}/invite777?utm_source=mail`],
+    ] as const) {
+      await sdk.resolveUrl(tapped);
+      expect(api.resolves, tapped).toHaveLength(1);
+      const request = api.resolves.pop()!;
+      expect(request.url, tapped).toBe(`${apiBaseUrl}/v1/public/resolve`);
+      expect(request.query, tapped).toEqual({});
+      expect(request.url, tapped).not.toContain('?');
+      for (const part of [host, token, 'invite777', lookup, encodeURIComponent(lookup)]) {
+        expect(request.url, `${tapped}: ${part}`).not.toContain(part);
+      }
+      expect(request.init.method, tapped).toBe('POST');
+      expect(request.init.headers, tapped).toEqual({
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      });
+      expect(request.init.body, tapped).toBe(`{"url":"${lookup}"}`);
+      expect(JSON.parse(request.init.body!), tapped).toEqual({ url: lookup });
+    }
   });
 
   it('404 becomes LinkNotFoundError and is not retried', async () => {
@@ -257,7 +283,7 @@ describe('cold start', () => {
 describe('running app', () => {
   it('delivers each foreground link exactly once', async () => {
     const api = new Api((request) => {
-      const slug = request.query.url!.slice(`https://${host}/`.length);
+      const slug = request.lookup!.slice(`https://${host}/`.length);
       return ok({ route: `/p/${slug}`, linkId: `link_${slug}` });
     });
     const source = new FakeLinkSource();

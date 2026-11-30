@@ -1,2 +1,2 @@
 /** Version reported with analytics events. Must equal `version` in package.json. */
-export const SDK_VERSION = '0.5.0';
+export const SDK_VERSION = '0.6.0';

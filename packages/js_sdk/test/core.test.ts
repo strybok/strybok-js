@@ -145,7 +145,7 @@ describe('isStrybokUrl and resolveUrl input', () => {
   it('sends the lower-cased host, the slug as written and no port', async () => {
     const api = new Api();
     await bridge(api).resolveUrl('HTTPS://MY-APP.Strybok.Link:443/InVite_7-x?a=b#c');
-    expect(api.resolves[0]!.query).toEqual({ url: `https://${host}/InVite_7-x` });
+    expect(api.resolves[0]!.lookup).toBe(`https://${host}/InVite_7-x`);
   });
 });
 
@@ -318,7 +318,7 @@ describe('timeout and retry timing', () => {
 describe('delivery', () => {
   it('delivers queued links asynchronously, in order, to the first listener only', async () => {
     const api = new Api((request) => {
-      const slug = request.query.url!.slice(`https://${host}/`.length);
+      const slug = request.lookup!.slice(`https://${host}/`.length);
       return ok({ route: `/p/${slug}` });
     });
     const source = new FakeLinkSource({ initialUrl: `https://${host}/one` });

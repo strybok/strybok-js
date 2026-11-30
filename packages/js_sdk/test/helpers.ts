@@ -1,4 +1,4 @@
-import { onTestFinished } from 'vitest';
+import { expect, onTestFinished } from 'vitest';
 import {
   Strybok,
   type FetchRequestInit,
@@ -11,6 +11,8 @@ import { FakeLinkSource } from '../src/testing.js';
 export const host = 'my-app.strybok.link';
 export const apiBaseUrl = 'https://api.strybok.com';
 export const invite = `https://${host}/invite777`;
+/** Where every resolve request goes: never with a query, whatever is resolved. */
+export const resolveEndpoint = `${apiBaseUrl}/v1/public/resolve`;
 
 export function response(status: number, body = ''): FetchResponseLike {
   return { status, text: () => Promise.resolve(body) };
@@ -40,6 +42,26 @@ export interface RecordedRequest {
   readonly path: string;
   /** Decoded query parameters of the request URL. */
   readonly query: Record<string, string>;
+  /** What a resolve request looks up: the `url` of its JSON body. */
+  readonly lookup: string | undefined;
+}
+
+/**
+ * Checks that `request` is the resolve request for `lookup`: a POST without a query, whose JSON
+ * body holds the lookup and nothing else.
+ */
+export function expectResolveRequest(
+  request: RecordedRequest,
+  lookup: string,
+  message?: string,
+): void {
+  expect(request.url, message).toBe(resolveEndpoint);
+  expect(request.init.method, message).toBe('POST');
+  expect(request.init.headers, message).toEqual({
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  });
+  expect(request.init.body, message).toBe(JSON.stringify({ url: lookup }));
 }
 
 type Answer = FetchResponseLike | Promise<FetchResponseLike>;
@@ -72,7 +94,18 @@ function record(url: string, init: FetchRequestInit): RecordedRequest {
     init,
     path: parsed.pathname,
     query: Object.fromEntries(parsed.searchParams),
+    lookup: bodyUrl(init.body),
   };
+}
+
+/** The `url` of a JSON object body, if it has one. */
+function bodyUrl(body: string | undefined): string | undefined {
+  try {
+    const url = (JSON.parse(body ?? 'null') as { url?: unknown } | null)?.url;
+    return typeof url === 'string' ? url : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export interface BridgeOptions extends Partial<StrybokOptions> {

@@ -232,8 +232,10 @@ describe('deferred links on Android', () => {
     });
     await strybok.initialize();
     await until(strybok, 'superseded');
-    expect(requests.map((request) => request.url)).toEqual([
-      `${apiBaseUrl}/v1/public/resolve?url=https%3A%2F%2F${host}%2Finvite777`,
+    expect(
+      requests.map(({ url, init }) => ({ url, method: init.method, body: init.body })),
+    ).toEqual([
+      { url: `${apiBaseUrl}/v1/public/resolve`, method: 'POST', body: `{"url":"${invite}"}` },
     ]);
   });
 

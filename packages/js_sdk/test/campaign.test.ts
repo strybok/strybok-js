@@ -3,13 +3,19 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { type LinkCampaign, type ResolvedLink, StrybokServerError } from '../src/index.js';
 import { FakeLinkSource } from '../src/testing.js';
-import { Api, apiBaseUrl, bridge, host, invite, response, settle } from './helpers.js';
+import {
+  Api,
+  apiBaseUrl,
+  bridge,
+  expectResolveRequest,
+  host,
+  invite,
+  response,
+  settle,
+} from './helpers.js';
 
 const resolved = (extra: Record<string, unknown> = {}) =>
   response(200, JSON.stringify({ linkId: 'link_1', appId: 'app_1', routePath: '/x', ...extra }));
-
-const resolveUrlFor = (lookup: string) =>
-  `${apiBaseUrl}/v1/public/resolve?url=${encodeURIComponent(lookup)}`;
 
 describe('campaign query sent to resolve', () => {
   it('sends the example of the contract exactly as written there', async () => {
@@ -22,12 +28,11 @@ describe('campaign query sent to resolve', () => {
     expect(link.url).toBe(tapped);
     expect(api.resolves).toHaveLength(1);
     const request = api.resolves[0]!;
-    expect(request.query).toEqual({
-      url: 'https://myapp.strybok.link/invite777?utm_source=instagram',
-    });
-    expect(request.url).toBe(
-      `${apiBaseUrl}/v1/public/resolve?url=https%3A%2F%2Fmyapp.strybok.link%2Finvite777%3Futm_source%3Dinstagram`,
+    expect(request.lookup).toBe('https://myapp.strybok.link/invite777?utm_source=instagram');
+    expect(request.init.body).toBe(
+      '{"url":"https://myapp.strybok.link/invite777?utm_source=instagram"}',
     );
+    expect(request.url).toBe(`${apiBaseUrl}/v1/public/resolve`);
   });
 
   it('sends all five values in the fixed order and nothing else of the URL', async () => {
@@ -37,15 +42,15 @@ describe('campaign query sent to resolve', () => {
         '&utm_campaign=spring_sale&gclid=G1&utm_medium=social&utm_id=7&utm_source=instagram#private',
     );
     const request = api.resolves[0]!;
-    expect(request.url).toBe(
-      resolveUrlFor(
-        `https://${host}/invite777?utm_source=instagram&utm_medium=social` +
-          '&utm_campaign=spring_sale&utm_term=shoes&utm_content=banner',
-      ),
+    expectResolveRequest(
+      request,
+      `https://${host}/invite777?utm_source=instagram&utm_medium=social` +
+        '&utm_campaign=spring_sale&utm_term=shoes&utm_content=banner',
     );
-    // One query parameter only: the campaign values travel inside `url`, encoded.
-    expect(Object.keys(request.query)).toEqual(['url']);
+    // One key only: the campaign values travel inside `url`.
+    expect(Object.keys(JSON.parse(request.init.body!) as object)).toEqual(['url']);
     for (const leaked of ['secret', 'token', 'email', 'b.c', 'gclid', 'G1', 'utm_id', 'private']) {
+      expect(request.init.body, leaked).not.toContain(leaked);
       expect(request.url, leaked).not.toContain(leaked);
     }
   });
@@ -67,12 +72,13 @@ describe('campaign query sent to resolve', () => {
     for (const [query, sent] of cases) {
       const api = new Api();
       await bridge(api).resolveUrl(`${invite}?${query}`);
-      expect(api.resolves[0]!.url, query).toBe(resolveUrlFor(`${invite}${sent}`));
+      expectResolveRequest(api.resolves[0]!, `${invite}${sent}`, query);
     }
   });
 
-  it('sends exactly the earlier request when no campaign value is left', async () => {
-    const before = `${apiBaseUrl}/v1/public/resolve?url=https%3A%2F%2F${host}%2Finvite777`;
+  it('sends exactly the earlier lookup when no campaign value is left', async () => {
+    // What versions before 0.3.0 looked up.
+    const before = `https://${host}/invite777`;
     for (const suffix of [
       '',
       '?',
@@ -84,13 +90,7 @@ describe('campaign query sent to resolve', () => {
     ]) {
       const api = new Api();
       await bridge(api).resolveUrl(`${invite}${suffix}`);
-      const request = api.resolves[0]!;
-      expect(request.url, suffix).toBe(before);
-      expect(request.init, suffix).toMatchObject({
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      });
-      expect(request.init.body).toBeUndefined();
+      expectResolveRequest(api.resolves[0]!, before, suffix);
     }
   });
 
@@ -103,10 +103,7 @@ describe('campaign query sent to resolve', () => {
     await bridge(api).resolveUrl(`${invite}?utm_source=instagram&x=1`);
     expect(api.resolves).toHaveLength(3);
     for (const request of api.resolves) {
-      expect(request.url).toBe(resolveUrlFor(`${invite}?utm_source=instagram`));
-      expect(request.init.method).toBe('GET');
-      expect(request.init.headers).toEqual({ Accept: 'application/json' });
-      expect(request.init.body).toBeUndefined();
+      expectResolveRequest(request, `${invite}?utm_source=instagram`);
     }
   });
 
@@ -274,7 +271,7 @@ describe('campaign in app_open events', () => {
 describe('duplicates and campaign queries', () => {
   it('the same slug with different campaign values is two links', async () => {
     const api = new Api((request) =>
-      resolved({ campaign: { source: request.query.url!.split('utm_source=')[1] ?? 'none' } }),
+      resolved({ campaign: { source: request.lookup!.split('utm_source=')[1] ?? 'none' } }),
     );
     const source = new FakeLinkSource();
     const sdk = bridge(api, { source });
@@ -318,7 +315,9 @@ describe('duplicates and campaign queries', () => {
       `${invite}?utm_source=instagram&x=2`,
       `${invite}?x=2&utm_source=instagram`,
     ]);
-    expect(new Set(api.resolves.map((request) => request.url)).size).toBe(1);
+    expect(new Set(api.resolves.map((request) => request.lookup))).toEqual(
+      new Set([`${invite}?utm_source=instagram`]),
+    );
     expect(api.events).toHaveLength(3);
   });
 

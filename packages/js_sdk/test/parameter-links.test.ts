@@ -17,7 +17,7 @@ import {
 import { pastedClickId } from '../src/deferred.js';
 import { FakeLinkSource } from '../src/testing.js';
 import { parseStrybokLink } from '../src/url.js';
-import { Api, apiBaseUrl, bridge, response, settle } from './helpers.js';
+import { Api, apiBaseUrl, bridge, expectResolveRequest, response, settle } from './helpers.js';
 
 interface LookupCase {
   readonly name: string;
@@ -39,8 +39,6 @@ const vectors = vectorFile as unknown as {
 };
 
 const { allowedHosts } = vectors;
-const resolveRequest = (lookup: string) =>
-  `${apiBaseUrl}/v1/public/resolve?url=${encodeURIComponent(lookup)}`;
 const keys = { payloadKeys: ['id', 'lang'] };
 const host = 'myapp.strybok.link';
 
@@ -68,12 +66,7 @@ describe('the shared vectors', () => {
         const link = await sdk.resolveUrl(vector.url);
         expect(link.url).toBe(vector.url);
         expect(api.resolves).toHaveLength(1);
-        const request = api.resolves[0]!;
-        expect(request.url).toBe(resolveRequest(vector.lookup));
-        expect(request.query).toEqual({ url: vector.lookup });
-        expect(request.init.method).toBe('GET');
-        expect(request.init.headers).toEqual({ Accept: 'application/json' });
-        expect(request.init.body).toBeUndefined();
+        expectResolveRequest(api.resolves[0]!, vector.lookup);
       });
     }
   });
@@ -99,7 +92,8 @@ describe('the shared vectors', () => {
           expect(received).toEqual([]);
           return;
         }
-        expect(api.resolves.map((request) => request.url)).toEqual([resolveRequest(vector.lookup)]);
+        expect(api.resolves).toHaveLength(1);
+        expectResolveRequest(api.resolves[0]!, vector.lookup);
         expect(received.map((link) => link.url)).toEqual([vector.url]);
       });
     }
@@ -262,7 +256,7 @@ describe('the option', () => {
     expect(Object.isFrozen(sdk.parameterLinks)).toBe(true);
     expect(Object.isFrozen(sdk.parameterLinks?.payloadKeys)).toBe(true);
     await sdk.resolveUrl(`https://${host}/p/1?id=7&lang=uk&other=x`);
-    expect(api.resolves[0]!.query).toEqual({ url: `https://${host}/p/1?id=7` });
+    expect(api.resolves[0]!.lookup).toBe(`https://${host}/p/1?id=7`);
   });
 
   it('ignores fields it does not know', () => {
@@ -389,8 +383,8 @@ describe('links without an API call', () => {
       `https://${host}/p/1?id=7&x=2`,
     ]);
     // Two taps, the same lookup: the difference was never sent.
-    expect(new Set(api.resolves.map((request) => request.url))).toEqual(
-      new Set([resolveRequest(`https://${host}/p/1?id=7`)]),
+    expect(new Set(api.resolves.map((request) => request.lookup))).toEqual(
+      new Set([`https://${host}/p/1?id=7`]),
     );
   });
 
@@ -401,7 +395,7 @@ describe('links without an API call', () => {
       const sdk = bridge(api, { allowedHosts });
       const expected = parseStrybokLink(vector.url, hosts)?.lookupUrl ?? null;
       const sent = await sdk.resolveUrl(vector.url).then(
-        () => api.resolves[0]!.query.url,
+        () => api.resolves[0]!.lookup,
         () => null,
       );
       expect(sent, vector.name).toBe(expected);

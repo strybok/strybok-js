@@ -38,10 +38,10 @@ its whole API.
 ## 2. Add the package
 
 ```sh
-npm install @strybok/js@^0.5.0
+npm install @strybok/js@^0.6.0
 ```
 
-This guide describes 0.5.0. The package is ESM only, has no dependencies and needs these from
+This guide describes 0.6.0. The package is ESM only, has no dependencies and needs these from
 the runtime: `Promise`, `setTimeout`, `JSON`, `encodeURIComponent`, and either a global `fetch`
 or the `fetch` option. `AbortController` and `crypto.getRandomValues` are used when they exist.
 It does not use the `URL` class.
@@ -332,8 +332,9 @@ const transport: FetchLike = async (url, { method, headers, body, signal }) => {
 Only `status` and `text()` of the response are used, plus `headers.get('Retry-After')` when the
 response has `headers` (optional; it fills `retryAfterSeconds` of a rate-limited `createLink`,
 and from the next release sets the pause before `createLink` retries a `409`).
-The SDK sends three kinds of request: `GET .../v1/public/resolve?url=...` with
-`Accept: application/json`, `POST .../v1/public/events` with a JSON string body, and, only when
+The SDK sends three kinds of request: `POST .../v1/public/resolve` with `Content-Type:
+application/json`, `Accept: application/json` and the link in a JSON string body (0.6.0; before,
+`GET .../v1/public/resolve?url=...`), `POST .../v1/public/events` with a JSON string body, and, only when
 you call `createLink`, `POST .../v1/public/links` with a JSON string body and the `X-Strybok-Key`
 header (from the next release also `Idempotency-Key`; pass every header on unchanged). `signal`
 is an `AbortSignal` (when the

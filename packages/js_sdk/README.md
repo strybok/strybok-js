@@ -122,7 +122,7 @@ limits:
 ## Install
 
 ```sh
-npm install @strybok/js@^0.5.0
+npm install @strybok/js@^0.6.0
 ```
 
 ## Development

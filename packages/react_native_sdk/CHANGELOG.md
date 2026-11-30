@@ -1,3 +1,14 @@
+## 0.6.0
+
+- Ships `@strybok/js` 0.6.0: resolving sends the link as `POST /v1/public/resolve` with the JSON
+  body `{"url": "<lookup>"}` and no query string, never in the request URL (before: a `GET` with
+  the lookup as the `url` query parameter). A link's path can hold a secret, and request URLs end
+  up in proxy and platform logs; request bodies do not. The lookup, the timeout, the retries, the
+  errors and the other requests are unchanged, and there is no fallback to `GET`. Needs the
+  Strybok API of 2026-11-30 or later; api.strybok.com has it. No change to the public API and no
+  code change in this package; its tests check the request through `createStrybok`. Unit-tested
+  only; never run on a device.
+
 ## 0.5.0
 
 - Deferred links of links without an API call from `@strybok/js` 0.5.0 (decision 0045), with or

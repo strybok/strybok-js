@@ -54,6 +54,14 @@ function settle(ms = 20): Promise<void> {
 
 const eventRequests = () => state.requests.filter((r) => r.url.endsWith('/v1/public/events'));
 const resolveRequests = () => state.requests.filter((r) => r.url.includes('/v1/public/resolve'));
+/** Where every resolve request goes: never with a query, whatever is resolved. */
+const resolveEndpoint = `${apiBaseUrl}/v1/public/resolve`;
+
+/** What a resolve request looks up: the `url` of the JSON value the plugin was given. */
+function lookupOf(request: { data?: unknown }): string {
+  const url = (request.data as { url?: unknown } | undefined)?.url;
+  return typeof url === 'string' ? url : '';
+}
 
 beforeEach(() => {
   App.reset();
@@ -62,7 +70,7 @@ beforeEach(() => {
   // Like the native plugin: JSON responses arrive already parsed.
   state.respond = (request) => {
     if (request.url.endsWith('/v1/public/events')) return { status: 202, data: '' };
-    const slug = decodeURIComponent(request.url).split('/').pop() as string;
+    const slug = lookupOf(request).split('/').pop() as string;
     return {
       status: 200,
       data: { linkId: `link_${slug}`, appId: 'app_1', routePath: `/p/${slug}`, payload: { slug } },
@@ -291,12 +299,16 @@ describe('createStrybok', () => {
         isProbabilisticMatch: false,
       },
     ]);
-    expect(resolveRequests()).toHaveLength(1);
-    expect(resolveRequests()[0]).toMatchObject({
-      url: `${apiBaseUrl}/v1/public/resolve?url=https%3A%2F%2F${host}%2Finvite777`,
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-    });
+    // A POST without a query; the plugin gets the JSON body as a value and serialises it itself.
+    expect(resolveRequests()).toEqual([
+      {
+        url: resolveEndpoint,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        data: { url: invite },
+        responseType: 'text',
+      },
+    ]);
   });
 
   it('de-duplicates the launch URL that the plugin retained for the first listener', async () => {
@@ -373,16 +385,14 @@ describe('createStrybok', () => {
       App.open(path);
       App.open(long);
       await settle();
-      expect(resolveRequests().map(({ url, method }) => ({ url, method }))).toEqual([
+      expect(resolveRequests().map(({ url, method, data }) => ({ url, method, data }))).toEqual([
+        { url: resolveEndpoint, method: 'POST', data: { url: `https://${host}/product/42?id=7` } },
         {
-          url: `${apiBaseUrl}/v1/public/resolve?url=${encodeURIComponent(`https://${host}/product/42?id=7`)}`,
-          method: 'GET',
-        },
-        {
-          url: `${apiBaseUrl}/v1/public/resolve?url=${encodeURIComponent(
-            `https://${host}/?link=https%3A%2F%2Fexample.com%2Fproduct%2F42%3Fid%3D7&apn=com.example.app`,
-          )}`,
-          method: 'GET',
+          url: resolveEndpoint,
+          method: 'POST',
+          data: {
+            url: `https://${host}/?link=https%3A%2F%2Fexample.com%2Fproduct%2F42%3Fid%3D7&apn=com.example.app`,
+          },
         },
       ]);
       expect(received.map(({ url, routePath, payload }) => ({ url, routePath, payload }))).toEqual([
@@ -405,8 +415,8 @@ describe('createStrybok', () => {
       App.open(long);
       App.open(`${invite}?id=7&utm_source=mail`);
       await settle();
-      expect(resolveRequests().map((request) => request.url)).toEqual([
-        `${apiBaseUrl}/v1/public/resolve?url=${encodeURIComponent(`${invite}?utm_source=mail`)}`,
+      expect(resolveRequests().map(({ url, data }) => ({ url, data }))).toEqual([
+        { url: resolveEndpoint, data: { url: `${invite}?utm_source=mail` } },
       ]);
       expect(received).toHaveLength(1);
     });
@@ -456,7 +466,7 @@ describe('createStrybok', () => {
           linkId: 'link_1',
           appId: 'app_1',
           routePath: '/p/invite777',
-          ...(request.url.includes('utm_source') && {
+          ...(lookupOf(request).includes('utm_source') && {
             campaign: { source: 'instagram', medium: 'social' },
           }),
         },
@@ -474,9 +484,9 @@ describe('createStrybok', () => {
     expect(campaigns).toEqual([{ source: 'instagram', medium: 'social' }, {}]);
     expect(received[0]!.url).toBe(App.launchUrl);
 
-    expect(resolveRequests().map((request) => request.url)).toEqual([
-      `${apiBaseUrl}/v1/public/resolve?url=${encodeURIComponent(`${invite}?utm_source=instagram`)}`,
-      `${apiBaseUrl}/v1/public/resolve?url=${encodeURIComponent(invite)}`,
+    expect(resolveRequests().map(({ url, data }) => ({ url, data }))).toEqual([
+      { url: resolveEndpoint, data: { url: `${invite}?utm_source=instagram` } },
+      { url: resolveEndpoint, data: { url: invite } },
     ]);
     expect(eventRequests().map((request) => request.data)).toEqual([
       {
@@ -510,10 +520,10 @@ describe('createStrybok', () => {
 
   it('uses the WebView fetch on the web platform, where there is no native HTTP', async () => {
     state.platform = 'web';
-    const urls: string[] = [];
+    const calls: { url: string; init: RequestInit }[] = [];
     const originalFetch = globalThis.fetch;
-    globalThis.fetch = ((url: string) => {
-      urls.push(url);
+    globalThis.fetch = ((url: string, init: RequestInit) => {
+      calls.push({ url, init });
       return Promise.resolve(new Response('', { status: 404 }));
     }) as typeof fetch;
     try {
@@ -523,7 +533,14 @@ describe('createStrybok', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
-    expect(urls).toHaveLength(1);
+    expect(calls).toHaveLength(1);
+    // The same request: the API answers the CORS preflight that a JSON POST needs.
+    expect(calls[0]!.url).toBe(resolveEndpoint);
+    expect(calls[0]!.init).toMatchObject({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: `{"url":"${invite}"}`,
+    });
     expect(state.requests).toHaveLength(0);
   });
 
