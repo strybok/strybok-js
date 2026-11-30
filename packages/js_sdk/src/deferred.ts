@@ -581,16 +581,31 @@ function scanReferrer(referrer: string): string | null | undefined {
 }
 
 /**
+ * "Which URLs are ours" in a deferred-link check: for the `url` of a redeem or match answer and
+ * for a pasted text. Since decision 0045 the server offers deferred links for path links and
+ * Firebase long links as well as for stored links, so these pass by the rules of links without
+ * an API call (one slug, a route path or a long link) whether or not `parameterLinks` is set.
+ * The option is not needed: its keys choose which query values a tapped URL sends, never whether
+ * a URL is ours, and a deferred-link check sends nothing of a URL. So the rules run with no keys.
+ */
+function isDeferredLinkUrl(url: string, allowedHosts: ReadonlySet<string>): boolean {
+  return parseStrybokLink(url, allowedHosts, []) !== null;
+}
+
+/**
  * The click id of a pasted text, when the text is a link of this app that carries one
  * (flow A, step 2). `null` for everything else.
  *
- * Only a link with one slug counts, with or without `parameterLinks`: the server offers deferred
- * links only for stored links, so the copied link is always one (`/<slug>?strybok_click=…`).
+ * The copied link may be a stored link (`/<slug>?strybok_click=…`), a path link
+ * (`/<route>?<payload keys>&strybok_click=…`) or a long link, with or without `parameterLinks`
+ * ({@link isDeferredLinkUrl}). The id is the first `strybok_click` of the URL's own query. For a
+ * long link that is a parameter next to `link`; one inside the deep link is part of the value of
+ * `link` and never counts.
  */
 export function pastedClickId(pasted: unknown, allowedHosts: ReadonlySet<string>): string | null {
   if (typeof pasted !== 'string') return null;
   const candidate = pasted.trim();
-  if (parseStrybokLink(candidate, allowedHosts) === null) return null;
+  if (!isDeferredLinkUrl(candidate, allowedHosts)) return null;
   const clickId = firstQueryValue(parseUrl(candidate)?.query ?? null, REFERRER_KEY);
   return clickId !== null && CLICK_ID.test(clickId) ? clickId : null;
 }
@@ -607,10 +622,10 @@ function parseDeferredAnswer(
   const { url, deferred, matched } = json;
   if (deferred !== true) return null;
   if (probabilistic && matched !== 'probabilistic') return null;
-  // The server says which link it was; a link of another app is never delivered. Deliberately the
-  // slug rule only, whatever `parameterLinks` says: deferred links exist only for stored links,
-  // so an answer naming a path or long link is not one of them.
-  if (typeof url !== 'string' || parseStrybokLink(url, allowedHosts) === null) return null;
+  // The server says which link it was; a link of another app is never delivered. A stored link,
+  // a path link or a long link, whatever `parameterLinks` says (decision 0045). The route, payload
+  // and campaign are the answer's; nothing is read from the URL.
+  if (typeof url !== 'string' || !isDeferredLinkUrl(url, allowedHosts)) return null;
   return { url, ...fields, isDeferred: true, isProbabilisticMatch: probabilistic };
 }
 

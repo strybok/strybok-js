@@ -37,6 +37,8 @@ import { state } from './fakes/capacitor-core.js';
 const host = 'my-app.strybok.link';
 const apiBaseUrl = 'https://api.strybok.com';
 const invite = `https://${host}/invite777`;
+/** `Idempotency-Key` as `createLink` sends it: a lower-case random UUID v4 in quotes. */
+const KEY = /^"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"$/;
 
 const instances: Strybok[] = [];
 
@@ -623,6 +625,7 @@ describe('createLink', () => {
           'Content-Type': 'application/json',
           Accept: 'application/json',
           'X-Strybok-Key': clientKey,
+          'Idempotency-Key': expect.stringMatching(KEY),
         },
         data: {
           routePath: '/product/42',
@@ -786,6 +789,37 @@ describe('createLink', () => {
       state.requests.length === 1 ? { status: 500 } : { status: 201, data: created };
     expect(await sdk().createLink('/product/42')).toEqual(created);
     expect(state.requests).toHaveLength(2);
+  });
+
+  it('sends one Idempotency-Key per call through native HTTP and retries 409 IDEMPOTENCY_KEY_IN_USE', async () => {
+    // Like the native plugin: the JSON error arrives parsed, header names in any case.
+    state.respond = () =>
+      state.requests.length === 1
+        ? {
+            status: 409,
+            data: { error: { code: 'IDEMPOTENCY_KEY_IN_USE', details: { retryAfterSeconds: 1 } } },
+            headers: { 'retry-after': '0' },
+          }
+        : { status: 201, data: created };
+    const strybok = sdk();
+    expect(await strybok.createLink('/product/42')).toEqual(created);
+    await strybok.createLink('/product/42');
+    const keys = linkRequests().map((request) => request.headers['Idempotency-Key']);
+    expect(keys).toHaveLength(3);
+    for (const key of keys) expect(key).toMatch(KEY);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+
+    state.requests = [];
+    state.respond = () => ({
+      status: 422,
+      data: { error: { code: 'IDEMPOTENCY_KEY_REUSED', message: 'Used for another request' } },
+    });
+    const invalid = (await fail(sdk().createLink('/product/42'))) as StrybokValidationError;
+    expect(invalid).toBeInstanceOf(StrybokValidationError);
+    expect(invalid.statusCode).toBe(422);
+    expect(invalid.message).toBe('Used for another request');
+    expect(linkRequests()).toHaveLength(1);
   });
 
   it('keeps the key and the payload out of errors and away from onError', async () => {

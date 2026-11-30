@@ -175,6 +175,52 @@ describe('deferred links on Android', () => {
     expect(errors).toEqual([]);
   });
 
+  it('deliver a deferred path link of several segments, without parameterLinks', async () => {
+    const pathLink = `https://${host}/product/42?id=7`;
+    const strybok = create({
+      deferredLinks: true,
+      deferredLinkStore: asyncStorage(),
+      androidPackageName: 'com.example.app',
+      installReferrerSources: [playReferrer],
+      fetch: (url, init) => {
+        if (!url.endsWith('/deferred-links/redeem')) return fetchStub(url, init);
+        requests.push({ url, init });
+        const body = JSON.stringify({
+          linkId: 'link_path',
+          appId: 'app_1',
+          routePath: '/product/42',
+          payload: { id: '7' },
+          campaign: { source: 'newsletter' },
+          url: pathLink,
+          deferred: true,
+        });
+        return Promise.resolve({ status: 200, text: () => Promise.resolve(body) });
+      },
+    });
+    const links: ResolvedLink[] = [];
+    strybok.onLink((link) => links.push(link));
+    await strybok.initialize();
+    await until(strybok, 'delivered');
+
+    expect(strybok.parameterLinks).toBeNull();
+    expect(requests.map((request) => request.url)).toEqual([
+      `${apiBaseUrl}/v1/public/deferred-links/redeem`,
+    ]);
+    expect(links).toEqual([
+      {
+        url: pathLink,
+        linkId: 'link_path',
+        appId: 'app_1',
+        routePath: '/product/42',
+        payload: { id: '7' },
+        campaign: { source: 'newsletter' },
+        isDeferred: true,
+        isProbabilisticMatch: false,
+      },
+    ]);
+    expect(errors).toEqual([]);
+  });
+
   it('are dropped when a link opened the app', async () => {
     Linking.initialUrl = invite;
     const strybok = create({

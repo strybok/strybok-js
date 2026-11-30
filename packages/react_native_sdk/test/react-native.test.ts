@@ -34,6 +34,9 @@ import { apiBaseUrl, fakeApi, host, invite, settle } from './helpers.js';
 
 const instances: Strybok[] = [];
 
+/** `Idempotency-Key` as `createLink` sends it: a lower-case random UUID v4 in quotes. */
+const KEY = /^"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"$/;
+
 function create(overrides: Partial<Parameters<typeof createStrybok>[0]> = {}) {
   const api = fakeApi();
   const strybok = createStrybok({
@@ -416,6 +419,7 @@ describe('createLink', () => {
       'Content-Type': 'application/json',
       Accept: 'application/json',
       'X-Strybok-Key': clientKey,
+      'Idempotency-Key': expect.stringMatching(KEY),
     });
     expect(JSON.parse(calls[0]!.init.body!)).toEqual({
       routePath: '/product/42',
@@ -548,6 +552,39 @@ describe('createLink', () => {
     const recovering = setup((attempt) => (attempt === 1 ? answer(500) : answer(201, created)));
     expect(await recovering.strybok.createLink('/product/42')).toEqual(created);
     expect(recovering.calls).toHaveLength(2);
+  });
+
+  it('sends one Idempotency-Key per call on every attempt and retries 409 IDEMPOTENCY_KEY_IN_USE', async () => {
+    const inUse = () =>
+      answer(
+        409,
+        { error: { code: 'IDEMPOTENCY_KEY_IN_USE', details: { retryAfterSeconds: 1 } } },
+        { 'Retry-After': '0' },
+      );
+    const { calls, strybok } = setup((attempt) =>
+      attempt === 1 ? answer(503) : attempt === 2 ? inUse() : answer(201, created),
+    );
+    expect(await strybok.createLink('/product/42')).toEqual(created);
+    await strybok.createLink('/product/42');
+    const keys = calls.map((call) => call.init.headers['Idempotency-Key']);
+    expect(keys).toHaveLength(4);
+    for (const key of keys) expect(key).toMatch(KEY);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).toBe(keys[0]);
+    expect(keys[3]).not.toBe(keys[0]);
+
+    const reused = setup(() =>
+      answer(422, {
+        error: { code: 'IDEMPOTENCY_KEY_REUSED', message: 'Used for another request' },
+      }),
+    );
+    const invalid = (await fail(
+      reused.strybok.createLink('/product/42'),
+    )) as StrybokValidationError;
+    expect(invalid).toBeInstanceOf(StrybokValidationError);
+    expect(invalid.statusCode).toBe(422);
+    expect(invalid.message).toBe('Used for another request');
+    expect(reused.calls).toHaveLength(1);
   });
 
   it('keeps the key and the payload out of errors and away from onError', async () => {

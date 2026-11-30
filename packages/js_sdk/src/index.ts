@@ -6,7 +6,8 @@
  * also create short links to share (`createLink`).
  *
  * Links without an API call (path links and Firebase long links) are optional and off by default
- * (`parameterLinks`): without the option only links with one slug are accepted.
+ * (`parameterLinks`): without the option only tapped links with one slug are accepted. A deferred
+ * link may be a path link or a long link with or without it.
  *
  * Deferred links (restoring a link after the app is installed from a store) are optional and off
  * by default (`deferredLinks`). This package has no native code: on Android the app supplies the

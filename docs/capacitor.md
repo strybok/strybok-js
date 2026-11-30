@@ -34,11 +34,11 @@ native code of its own.
 ## 2. Add the packages
 
 ```sh
-npm install @strybok/capacitor@^0.4.0 @capacitor/app
+npm install @strybok/capacitor@^0.5.0 @capacitor/app
 npx cap sync
 ```
 
-This guide describes 0.4.0. Peer dependencies: `@capacitor/core` and `@capacitor/app`, version
+This guide describes 0.5.0. Peer dependencies: `@capacitor/core` and `@capacitor/app`, version
 5 or newer.
 
 ## 3. Native setup
@@ -311,6 +311,11 @@ for those route patterns. Never put a secret API key (`lb_…`) into an app.
   start.
 - Timeouts, network errors and 5xx are retried like resolving (`timeoutMs`, `maxRetries`,
   `retryDelayMs`); 4xx, including 429, never.
+- From the next release (not published yet): every attempt of one call sends the same random
+  `Idempotency-Key` through `CapacitorHttp`, so a retry after a lost answer gets the first link
+  back instead of a second one, and a `409 IDEMPOTENCY_KEY_IN_USE` (the first attempt still
+  runs) is retried too, within `maxRetries`; when the attempts run out it rejects with
+  `StrybokServerError` (`statusCode` 409).
 
 It rejects with a `StrybokError`; these errors never reach `onError` and never contain the client
 key or the payload.
@@ -344,7 +349,7 @@ dropping it.
 
 After a link is delivered the SDK sends one best-effort `app_open` event
 (`POST /v1/public/events`) containing a random event id, the link id, the platform
-(`ios`/`android`), the SDK version (`0.4.0+capacitor`) and the link's campaign values when it has
+(`ios`/`android`), the SDK version (`0.5.0+capacitor`) and the link's campaign values when it has
 any, and no device identifiers. It never
 delays navigation and all failures are ignored. Disable it with `reportAppOpens: false`.
 
@@ -405,8 +410,8 @@ The owner can let any address of the app's link hosts open a route without creat
 first (dashboard: Setup → Links without an API call): **path links** such as
 `https://my-app.strybok.link/product/42?id=7`, and **Firebase long links**
 `https://my-app.strybok.link/?link=https://example.com/product/42&apn=…`. Without the option the
-SDK ignores a path of several segments and a long link, and resolves a one-segment path without
-its payload, as 0.3.0 did.
+SDK ignores a tapped path of several segments and a tapped long link, and resolves a one-segment
+path without its payload, as 0.3.0 did.
 
 To receive them, pass `parameterLinks` (new in 0.4.0) to `createStrybok`. Copy its value from
 `parameterLinks` of the application's integration guide (`GET /v1/apps/:appId/integration`, also
@@ -428,10 +433,11 @@ await strybok.initialize();
 The delivered link has the route and payload the server read (never the tapped path); only the
 configured keys and the `utm_*` values of the query are sent, through `CapacitorHttp` like every
 request; an address that is no link reaches `onError` as `LinkNotFoundError`; invalid keys make
-`createStrybok` throw; deferred links are unchanged. Details:
-[JavaScript core guide](./javascript.md#links-without-an-api-call-optional); the exact rules:
-[SDK contract](./sdk-contract.md#links-without-an-api-call). Unit-tested only; not verified on a
-device.
+`createStrybok` throw. Deferred links do not need the option: from 0.5.0 they restore path links
+and long links with or without it (older versions only links whose path has one segment).
+Details: [JavaScript core guide](./javascript.md#links-without-an-api-call-optional); the exact
+rules: [SDK contract](./sdk-contract.md#links-without-an-api-call). Unit-tested only; not
+verified on a device.
 
 ## Deferred links (optional)
 
@@ -479,7 +485,11 @@ export const strybok = createStrybok({
 ```
 
 A restored link arrives in `onLink` with `isDeferred: true`, never from `getInitialLink()`. The
-requests are sent natively like all others.
+requests are sent natively like all others. From 0.5.0 a restored link may be a link you
+created, a path link or a Firebase long link, with or without `parameterLinks`, with the route
+and payload of the server's answer; older versions restore only links whose path has one segment
+([which links](./javascript.md#deferred-links-optional)). Unit-tested only; not verified on a
+device.
 
 ### Android: obtaining the Play install referrer
 
@@ -610,6 +620,7 @@ check did; see the [status table](./javascript.md#status).
 | Link opens the browser/store instead of the app             | Native association is not verified: see the [Android](./android.md) and [iOS](./ios.md) guides. The SDK is not involved yet at this point.               |
 | App opens but nothing happens                               | `@capacitor/app` installed and `npx cap sync` run? Host missing from `allowedHosts`? What does `onError` report?                                         |
 | A path link or long link is ignored                         | `parameterLinks` is not set (or the SDK is older than 0.4.0): see [Links without an API call](#links-without-an-api-call-optional).                      |
+| A deferred path or long link is not restored                | The SDK is older than 0.5.0: it restores only links whose path has one segment (Android: status `failed`; iOS: `notOurs`).                               |
 | `StrybokNetworkError` for every link                        | Requests are going through the WebView (CORS): a custom `fetch` option, the `web` platform, or a `@capacitor/core` without `CapacitorHttp` (before 4.1). |
 | Page opens twice                                            | Another `appUrlOpen` listener also navigates, or two `Strybok` instances exist.                                                                          |
 | Angular: URL changes but the view does not update           | Navigate inside `NgZone.run` (see above).                                                                                                                |

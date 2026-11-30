@@ -189,6 +189,52 @@ describe('deferred links on Android', () => {
     expect(errors).toEqual([]);
   });
 
+  it('deliver a deferred path link of several segments, without parameterLinks', async () => {
+    const pathLink = `https://${host}/product/42?id=7`;
+    const respond = state.respond;
+    state.respond = (request) =>
+      request.url === redeemUrl
+        ? {
+            status: 200,
+            data: {
+              linkId: 'link_path',
+              appId: 'app_1',
+              routePath: '/product/42',
+              payload: { id: '7' },
+              campaign: { source: 'newsletter' },
+              url: pathLink,
+              deferred: true,
+            },
+          }
+        : respond(request);
+    const strybok = create({
+      deferredLinks: true,
+      deferredLinkStore: preferencesStore(),
+      androidPackageName: 'com.example.app',
+      installReferrerSources: [playReferrer],
+    });
+    const links: ResolvedLink[] = [];
+    strybok.onLink((link) => links.push(link));
+    await strybok.initialize();
+    await until(strybok, 'delivered');
+
+    expect(strybok.parameterLinks).toBeNull();
+    expect(state.requests.map((request) => request.url)).toEqual([redeemUrl]);
+    expect(links).toEqual([
+      {
+        url: pathLink,
+        linkId: 'link_path',
+        appId: 'app_1',
+        routePath: '/product/42',
+        payload: { id: '7' },
+        campaign: { source: 'newsletter' },
+        isDeferred: true,
+        isProbabilisticMatch: false,
+      },
+    ]);
+    expect(errors).toEqual([]);
+  });
+
   it('are dropped when a link opened the app', async () => {
     App.launchUrl = invite;
     const strybok = create({

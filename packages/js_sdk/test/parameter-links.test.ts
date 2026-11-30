@@ -4,9 +4,11 @@
 import { describe, expect, it } from 'vitest';
 import vectorFile from './fixtures/parameter-links-vectors.json' with { type: 'json' };
 import {
+  SDK_VERSION,
   Strybok,
   UnsupportedLinkError,
   type DeferredLinkStatus,
+  type FetchResponseLike,
   type ParameterLinksOptions,
   type ResolvedLink,
   type StrybokError,
@@ -409,8 +411,17 @@ describe('links without an API call', () => {
   });
 });
 
-describe('deferred links keep the slug rule with the option', () => {
+// Decision 0045: the server offers deferred links for path links and long links too, so the
+// `url` of a redeem or match answer and a pasted text pass by the rules of links without an API
+// call, whether or not `parameterLinks` is set. Only the click id is sent, as before; the route,
+// payload and campaign are the answer's.
+describe('deferred links of links without an API call', () => {
   const clickId = `dc_${'aB3x'.repeat(8)}`;
+  const bundleId = 'com.example.App';
+  const redeemPath = '/v1/public/deferred-links/redeem';
+  const matchPath = '/v1/public/deferred-links/match';
+  const pathLink = `https://${host}/product/42?id=7`;
+  const longLink = `https://${host}/?link=https%3A%2F%2Fexample.com%2Fproduct%2F42%3Fid%3D7`;
 
   /** Survives nothing; enough for one launch. */
   function memoryStore() {
@@ -422,101 +433,271 @@ describe('deferred links keep the slug rule with the option', () => {
     };
   }
 
-  function android(redeemedUrl: string, launchUrl: string | null = null) {
-    const api = new Api((request) =>
-      request.path.endsWith('/deferred-links/redeem')
-        ? response(
-            200,
-            JSON.stringify({
-              linkId: 'link_d',
-              appId: 'app_1',
-              routePath: '/invite/abc123',
-              url: redeemedUrl,
-              deferred: true,
-            }),
-          )
+  /** A redeem or match answer naming `url`, with the route, payload and campaign it read. */
+  const deferredAnswer = (url: string, extra: Record<string, unknown> = {}): FetchResponseLike =>
+    response(
+      200,
+      JSON.stringify({
+        linkId: 'link_d',
+        appId: 'app_1',
+        routePath: '/product/42',
+        payload: { id: '7' },
+        campaign: { source: 'newsletter' },
+        url,
+        deferred: true,
+        ...extra,
+      }),
+    );
+
+  /** What that answer delivers: everything from the answer, `url` included. */
+  const deferredLink = (url: string, isProbabilisticMatch = false): ResolvedLink => ({
+    url,
+    linkId: 'link_d',
+    appId: 'app_1',
+    routePath: '/product/42',
+    payload: { id: '7' },
+    campaign: { source: 'newsletter' },
+    isDeferred: true,
+    isProbabilisticMatch,
+  });
+
+  /** Answers redeem and match with `answer`, and resolve with a normal link. */
+  const server = (answer: () => FetchResponseLike) =>
+    new Api((request) =>
+      request.path === redeemPath || request.path === matchPath
+        ? answer()
         : response(200, JSON.stringify({ linkId: 'link_n', appId: 'app_1', routePath: '/n' })),
     );
-    const statuses: DeferredLinkStatus[] = [];
+
+  interface Launched {
+    readonly api: Api;
+    readonly sdk: Strybok;
+    readonly received: ResolvedLink[];
+    readonly statuses: DeferredLinkStatus[];
+    readonly errors: StrybokError[];
+  }
+
+  function launch(
+    api: Api,
+    parameterLinks: ParameterLinksOptions | null,
+    options: Partial<StrybokOptions>,
+    launchUrl: string | null = null,
+  ): Launched {
     const received: ResolvedLink[] = [];
+    const statuses: DeferredLinkStatus[] = [];
+    const errors: StrybokError[] = [];
     const sdk = bridge(api, {
       allowedHosts,
-      parameterLinks: keys,
+      parameterLinks,
       source: new FakeLinkSource({ initialUrl: launchUrl }),
-      platform: 'android',
+      errors,
       deferredLinks: true,
       deferredLinkStore: memoryStore(),
-      androidPackageName: 'com.example.app',
-      installReferrerSources: [
-        () => ({ status: 'referrer', referrer: `strybok_click=${clickId}` }),
-      ],
+      ...options,
     });
     sdk.onDeferredLinkStatus((status) => statuses.push(status));
     sdk.onLink((link) => received.push(link));
-    return { api, sdk, statuses, received };
+    return { api, sdk, received, statuses, errors };
   }
 
-  async function finished(launched: ReturnType<typeof android>) {
+  const android = (
+    api: Api,
+    parameterLinks: ParameterLinksOptions | null,
+    launchUrl: string | null = null,
+  ): Launched =>
+    launch(
+      api,
+      parameterLinks,
+      {
+        platform: 'android',
+        androidPackageName: 'com.example.app',
+        installReferrerSources: [
+          () => ({ status: 'referrer', referrer: `strybok_click=${clickId}` }),
+        ],
+      },
+      launchUrl,
+    );
+
+  const ios = (
+    api: Api,
+    parameterLinks: ParameterLinksOptions | null,
+    options: Partial<StrybokOptions> = {},
+  ): Launched =>
+    launch(api, parameterLinks, { platform: 'ios', iosBundleId: bundleId, ...options });
+
+  async function finished(launched: Launched): Promise<void> {
     await launched.sdk.initialize();
     await expect
       .poll(() => launched.sdk.deferredLinkStatus, { interval: 5 })
       .not.toMatch(/^(checking|pending)$/);
   }
 
-  it.each([
-    ['several path segments', `https://${host}/product/42`],
-    ['a trailing slash', `https://${host}/invite777/`],
-    ['the root', `https://${host}/`],
-    ['a Firebase long link', 'https://go.example.com/?link=https%3A%2F%2Fexample.com%2Fp'],
-  ])('refuses an answer whose URL has %s', async (_name, url) => {
-    const launched = android(url);
-    await finished(launched);
-    expect(launched.sdk.isStrybokUrl(url)).toBe(true); // Ours for the automatic flow...
-    expect(launched.sdk.deferredLinkStatus).toBe('failed'); // ...but no deferred link.
-    expect(launched.received).toEqual([]);
-    expect(launched.api.resolves.filter((r) => r.path.endsWith('/redeem'))).toHaveLength(1);
+  describe.each<[string, ParameterLinksOptions | null]>([
+    ['without parameterLinks', null],
+    ['with parameterLinks', keys],
+  ])('%s', (_option, parameterLinks) => {
+    it.each([
+      ['a path link of several segments', pathLink],
+      ['a Firebase long link', longLink],
+      [
+        'a long link on another host of the app',
+        'https://go.example.com/?link=https%3A%2F%2Fexample.com%2Fp',
+      ],
+      ['a path link with a trailing slash', `https://${host}/product/`],
+      ['the root', `https://${host}/`],
+      ['one slug, as before', `https://${host}/invite777`],
+    ])('Android: delivers a redeem answer whose url is %s', async (_case, url) => {
+      const launched = android(
+        server(() => deferredAnswer(url)),
+        parameterLinks,
+      );
+      await finished(launched);
+      expect(launched.sdk.deferredLinkStatus).toBe('delivered');
+      expect(launched.statuses).toEqual(['checking', 'delivered']);
+      expect(launched.received).toEqual([deferredLink(url)]);
+      expect(launched.api.resolves.map((request) => request.path)).toEqual([redeemPath]);
+      await settle();
+      expect(launched.api.events).toEqual([]); // No app_open for a deferred link.
+      expect(launched.errors).toEqual([]);
+    });
+
+    it.each([
+      ['a host outside allowedHosts', 'https://evil.example/product/42?id=7'],
+      ['a reserved path', `https://${host}/favicon.ico`],
+      ['a path with //', `https://${host}/product//42`],
+      ['a dot segment', `https://${host}/product/../42`],
+      ['an encoded dot segment', `https://${host}/product/%2E%2E/42`],
+      ['http:', `http://${host}/product/42?id=7`],
+      ['a long link whose deep link is not http(s)', `https://${host}/?link=javascript%3Aalert(1)`],
+    ])('Android: refuses a redeem answer whose url has %s', async (_case, url) => {
+      const launched = android(
+        server(() => deferredAnswer(url)),
+        parameterLinks,
+      );
+      await finished(launched);
+      expect(launched.sdk.deferredLinkStatus).toBe('failed');
+      expect(launched.received).toEqual([]);
+      expect(launched.api.resolves.map((request) => request.path)).toEqual([redeemPath]);
+      expect(launched.errors).toEqual([]);
+    });
+
+    it.each([
+      ['path link', `${pathLink}&strybok_click=${clickId}`, pathLink],
+      [
+        'long link',
+        `https://${host}/?link=https%3A%2F%2Fexample.com%2Fp&strybok_click=${clickId}`,
+        `https://${host}/?link=https%3A%2F%2Fexample.com%2Fp`,
+      ],
+    ])('iOS: redeems a pasted %s with the click id only', async (_case, pasted, url) => {
+      const launched = ios(
+        server(() => deferredAnswer(url)),
+        parameterLinks,
+      );
+      await launched.sdk.initialize();
+      expect(await launched.sdk.redeemPastedLink(pasted)).toBe('delivered');
+      expect(launched.api.resolves).toHaveLength(1);
+      const request = launched.api.resolves[0]!;
+      expect(request.url).toBe(`${apiBaseUrl}${redeemPath}`);
+      expect(request.init.body).toBe(
+        `{"platform":"ios","clickId":"${clickId}","bundleId":"${bundleId}","sdkVersion":"${SDK_VERSION}"}`,
+      );
+      // The answer's url, never the pasted text with its click id.
+      expect(launched.received).toEqual([deferredLink(url)]);
+      expect(launched.sdk.deferredLinkStatus).toBe('delivered');
+      expect(launched.errors).toEqual([]);
+    });
+
+    it.each([
+      [
+        'a long link whose only click id is inside the deep link',
+        `https://${host}/?link=https%3A%2F%2Fexample.com%2Fp%3Fstrybok_click%3D${clickId}`,
+      ],
+      [
+        'a long link whose deep link carries the click id unencoded',
+        `https://${host}/?link=https://example.com/p?strybok_click=${clickId}`,
+      ],
+      ['a reserved path', `https://${host}/favicon.ico?strybok_click=${clickId}`],
+      ['a path with //', `https://${host}/product//42?strybok_click=${clickId}`],
+      ['a dot segment', `https://${host}/product/../42?strybok_click=${clickId}`],
+      ['a path link of another host', `https://evil.example/product/42?strybok_click=${clickId}`],
+    ])('iOS: answers notOurs for %s, without a request', async (_case, pasted) => {
+      const launched = ios(
+        server(() => deferredAnswer(pathLink)),
+        parameterLinks,
+      );
+      await launched.sdk.initialize();
+      expect(await launched.sdk.redeemPastedLink(pasted)).toBe('notOurs');
+      expect(launched.api.resolves).toEqual([]);
+      // Nothing was stored: the right link can still be pasted.
+      expect(await launched.sdk.redeemPastedLink(`${pathLink}&strybok_click=${clickId}`)).toBe(
+        'delivered',
+      );
+    });
+
+    it('iOS matching: accepts an answer whose url is a path link, by the same rules', async () => {
+      const launched = ios(
+        server(() => deferredAnswer(pathLink, { matched: 'probabilistic' })),
+        parameterLinks,
+        { allowProbabilisticMatching: true, deviceFamily: () => 'iphone', locale: () => 'en-GB' },
+      );
+      await finished(launched);
+      expect(launched.sdk.deferredLinkStatus).toBe('delivered');
+      expect(launched.received).toEqual([deferredLink(pathLink, true)]);
+      expect(launched.api.resolves.map((request) => request.path)).toEqual([matchPath]);
+    });
   });
 
-  it('still delivers an answer with one slug', async () => {
-    const launched = android(`https://${host}/invite777`);
-    await finished(launched);
-    expect(launched.sdk.deferredLinkStatus).toBe('delivered');
-    expect(launched.received).toMatchObject([{ linkId: 'link_d', isDeferred: true }]);
-  });
-
-  it('counts a path link that opened the app as a normal link, which wins', async () => {
-    const launched = android(`https://${host}/invite777`, `https://${host}/product/42?id=7`);
+  it('with the option, a path link that opened the app is a normal link, which wins', async () => {
+    const launched = android(
+      server(() => deferredAnswer(pathLink)),
+      keys,
+      `https://${host}/product/7?id=1`,
+    );
     await finished(launched);
     expect(launched.sdk.deferredLinkStatus).toBe('superseded');
     expect(launched.received).toMatchObject([{ linkId: 'link_n', isDeferred: false }]);
+    expect(launched.api.resolves.map((request) => request.path)).not.toContain(redeemPath);
   });
 
-  it('takes the click id of a pasted text with one slug only', () => {
-    const hosts = new Set(allowedHosts);
-    expect(pastedClickId(`https://${host}/invite777?strybok_click=${clickId}`, hosts)).toBe(
-      clickId,
+  it('without the option, a path link that opened the app is not ours and wins nothing', async () => {
+    const launched = android(
+      server(() => deferredAnswer(pathLink)),
+      null,
+      `https://${host}/product/7?id=1`,
     );
+    await finished(launched);
+    expect(launched.sdk.deferredLinkStatus).toBe('delivered');
+    expect(launched.received).toEqual([deferredLink(pathLink)]);
+    expect(launched.api.resolves.map((request) => request.path)).toEqual([redeemPath]);
+  });
+
+  it('takes the click id of a pasted slug, path link or long link', () => {
+    const hosts = new Set(allowedHosts);
+    const otherId = `dc_${'Zz90'.repeat(8)}`;
     for (const pasted of [
-      `https://${host}/product/42?strybok_click=${clickId}`,
+      `https://${host}/invite777?strybok_click=${clickId}`,
+      `https://${host}/product/42?id=7&strybok_click=${clickId}`,
+      `https://${host}/product/?strybok_click=${clickId}`,
       `https://${host}/?strybok_click=${clickId}`,
+      `https://${host}?strybok_click=${clickId}`, // An empty path is read as "/".
       `https://go.example.com/?link=https%3A%2F%2Fexample.com%2Fp&strybok_click=${clickId}`,
+      `https://go.example.com/?strybok_click=${clickId}&link=https%3A%2F%2Fexample.com%2Fp`,
+      // The long link's own parameter counts, never the one inside the deep link.
+      `https://go.example.com/?link=https%3A%2F%2Fexample.com%2Fp%3Fstrybok_click%3D${otherId}&strybok_click=${clickId}`,
+    ]) {
+      expect(pastedClickId(pasted, hosts), pasted).toBe(clickId);
+    }
+    for (const pasted of [
+      `https://go.example.com/?link=https%3A%2F%2Fexample.com%2Fp%3Fstrybok_click%3D${clickId}`,
+      `https://${host}/favicon.ico?strybok_click=${clickId}`,
+      `https://${host}/.well-known/x?strybok_click=${clickId}`,
+      `https://${host}/a//b?strybok_click=${clickId}`,
+      `https://${host}/a/%2e%2e/b?strybok_click=${clickId}`,
+      `https://${host}/?link=javascript%3Aalert(1)&strybok_click=${clickId}`,
+      `http://${host}/product/42?strybok_click=${clickId}`,
+      `https://other.example/product/42?strybok_click=${clickId}`,
     ]) {
       expect(pastedClickId(pasted, hosts), pasted).toBeNull();
     }
-  });
-
-  it('answers notOurs for a pasted path link, without a request', async () => {
-    const api = new Api();
-    const sdk = bridge(api, {
-      allowedHosts,
-      parameterLinks: keys,
-      platform: 'ios',
-      deferredLinks: true,
-      deferredLinkStore: memoryStore(),
-      iosBundleId: 'com.example.App',
-    });
-    const result = await sdk.redeemPastedLink(`https://${host}/a/b?strybok_click=${clickId}`);
-    expect(result).toBe('notOurs');
-    expect(api.resolves).toEqual([]);
   });
 });

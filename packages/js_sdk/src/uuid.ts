@@ -1,9 +1,10 @@
 import { runtime } from './runtime.js';
 
 /**
- * Random RFC 4122 version 4 UUID. It identifies one analytics event for de-duplication only, so
- * `Math.random` is an acceptable fallback where `crypto.getRandomValues` does not exist (React
- * Native without a polyfill).
+ * Random RFC 4122 version 4 UUID: the id of one analytics event, or the `Idempotency-Key` of one
+ * `createLink` call. Both only tell requests apart and neither is a secret, so `Math.random` is
+ * an acceptable fallback where `crypto.getRandomValues` does not exist (React Native without a
+ * polyfill).
  */
 export function uuidV4(): string {
   const bytes = new Uint8Array(16);

@@ -161,7 +161,8 @@ export interface StrybokLinkParts {
  *
  * With `payloadKeys` (the validated `parameterLinks` option, which may be an empty list) also a
  * route path or a Firebase long link, as "Links without an API call" says. `null` (the default)
- * is the option not set: then only a slug is ours and the lookup is exactly what 0.3.0 sent.
+ * is the option not set: then only a slug is ours and the lookup is exactly what 0.3.0 sent. A
+ * deferred-link check passes an empty list whatever the option says (decision 0045).
  */
 export function parseStrybokLink(
   input: unknown,

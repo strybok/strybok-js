@@ -75,7 +75,8 @@ export const strybok = createStrybok({
 
 The delivered link has the `routePath` and `payload` the server read, never the tapped path; of
 the query only the configured keys and the `utm_*` values are sent. Without the option nothing
-changes. Guide:
+changes for tapped links. Deferred links do not need it: from 0.5.0 they restore path links and
+long links either way. Guide:
 [`docs/capacitor.md`](../../docs/capacitor.md#links-without-an-api-call-optional).
 
 ## Deferred links (optional)
@@ -95,14 +96,16 @@ own**; the app supplies:
   default and not recommended.
 
 A restored link arrives through `onLink` with `isDeferred: true` (and `isProbabilisticMatch:
-true` when it was guessed — never open anything personal on the strength of such a link).
-Guide with the app-side code, costs and limits:
+true` when it was guessed — never open anything personal on the strength of such a link). From
+0.5.0 it may also be a path link or a Firebase long link, with or without `parameterLinks`;
+older versions restore only links whose path has one segment. Unit-tested only; never run on a
+device. Guide with the app-side code, costs and limits:
 [`docs/capacitor.md`](../../docs/capacitor.md#deferred-links-optional).
 
 ## Install
 
 ```sh
-npm install @strybok/capacitor@^0.4.0
+npm install @strybok/capacitor@^0.5.0
 ```
 
 ## Development

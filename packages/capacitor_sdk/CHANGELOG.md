@@ -1,3 +1,20 @@
+## 0.5.0
+
+- Deferred links of links without an API call from `@strybok/js` 0.5.0 (decision 0045), with or
+  without `parameterLinks`: a restored link may now be a path link
+  (`https://<host>/product/42?id=7`) or a Firebase long link (`https://<host>/?link=…`), from the
+  install referrer on Android and from the pasted link on iOS. It is delivered with the route,
+  payload and campaign of the server's answer; only the click id is sent, through `CapacitorHttp`
+  as before. Older versions deliver only deferred links whose path has one segment. No code change
+  in this package and nothing else changes. Unit-tested only; never run on a device.
+- `createLink` from the next `@strybok/js`: every attempt of one call sends the same random
+  `Idempotency-Key` (decision 0037), through `CapacitorHttp` like every request, and
+  `409 IDEMPOTENCY_KEY_IN_USE` is retried like a 5xx (counted in `maxRetries`, after
+  `Retry-After` when that is longer than the usual pause, at most 5 seconds), so a retry after a
+  lost answer never creates a second link. `422 IDEMPOTENCY_KEY_REUSED` is a
+  `StrybokValidationError`. No code of this package changed; its tests cover the header through
+  the native HTTP transport. Unit-tested only; never run on a device.
+
 ## 0.4.0
 
 - Links without an API call from `@strybok/js` 0.4.0, optional and off by default: pass

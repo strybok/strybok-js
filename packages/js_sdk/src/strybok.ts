@@ -46,6 +46,10 @@ const PAYLOAD_KEY = /^[A-Za-z0-9_.-]{1,40}$/;
 const RESERVED_PAYLOAD_KEYS: readonly string[] = ['st', 'sd', 'si', 'strybok_click'];
 const DISPOSED_MESSAGE = 'Strybok has been disposed';
 const DONE: Promise<void> = Promise.resolve();
+/** `error.code` of a 409: an earlier attempt with the same `Idempotency-Key` still runs. */
+const KEY_IN_USE = 'IDEMPOTENCY_KEY_IN_USE';
+/** The longest pause the `Retry-After` of such a 409 can ask for, in seconds. */
+const MAX_KEY_IN_USE_WAIT_SECONDS = 5;
 
 /** One received URL of ours; remembered for duplicate detection. */
 interface Reception {
@@ -78,7 +82,8 @@ export class Strybok {
   readonly allowedHosts: ReadonlySet<string>;
   /**
    * The validated `parameterLinks` option (a frozen copy), or `null` when it is not set: then
-   * only links with one slug are accepted.
+   * only tapped links with one slug are accepted. A deferred link may be a path link or a long
+   * link either way.
    */
   readonly parameterLinks: ParameterLinksOptions | null;
   readonly platform: StrybokPlatform;
@@ -234,9 +239,10 @@ export class Strybok {
   /**
    * iOS only: hands over the text the person pasted (from a paste button of the app) after
    * copying the link on the page shown before the App Store. The SDK never reads the clipboard
-   * itself. If the text is a link of this app carrying a click id, the id is exchanged for the
-   * link, which is then delivered to {@link onLink} listeners like any other, with `isDeferred`
-   * set.
+   * itself. If the text is a link of this app carrying a click id — a link with one slug, a path
+   * link or a Firebase long link, with or without `parameterLinks` — only the id is sent, in
+   * exchange for the link, which is then delivered to {@link onLink} listeners like any other,
+   * with `isDeferred` set.
    *
    * Never rejects. Resolves with `'delivered'`, `'notOurs'` (nothing was sent and the text was
    * dropped), `'notFound'` (unknown, older than 24 hours, already used), `'alreadyHandled'`
@@ -376,6 +382,10 @@ export class Strybok {
    * with route patterns that cover `routePath`. Works before and without {@link initialize}, and
    * is never called by the SDK itself. Creating the same link again returns the existing one.
    *
+   * Every attempt of one call sends the same random `Idempotency-Key`, so a retry after a lost
+   * answer, or while the first attempt still runs (`409 IDEMPOTENCY_KEY_IN_USE`, retried like a
+   * 5xx), gets the link of that attempt instead of creating a second one.
+   *
    * Rejects with a {@link StrybokError}, never through `onError`: `StrybokUnauthorizedError`,
    * `RouteNotAllowedError`, `StrybokRateLimitedError`, `StrybokValidationError`, and
    * network/timeout/server errors after the same retries as resolving. The errors never contain
@@ -420,26 +430,26 @@ export class Strybok {
       throw new StrybokValidationError('The link cannot be converted to JSON');
     }
     const endpoint = `${this.apiBaseUrl}/v1/public/links`;
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'X-Strybok-Key': clientKey,
+      // One key for this call and every attempt of it, never for another call (decision 0037).
+      // A Structured Field String, as the header is defined: the UUID in quotes.
+      'Idempotency-Key': `"${uuidV4()}"`,
+    };
 
     let lastError: StrybokError | null = null;
+    let leastPauseMs = 0;
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
-      if (attempt > 0) await sleep(this.retryDelayMs * 2 ** (attempt - 1));
+      if (attempt > 0) {
+        await sleep(Math.max(this.retryDelayMs * 2 ** (attempt - 1), leastPauseMs));
+      }
+      leastPauseMs = 0;
       this.checkNotDisposed();
       let result: HttpResult;
       try {
-        result = await this.send(
-          endpoint,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
-              'X-Strybok-Key': clientKey,
-            },
-            body,
-          },
-          true,
-        );
+        result = await this.send(endpoint, { method: 'POST', headers, body }, true);
       } catch (error) {
         this.checkNotDisposed();
         // Without `cause`: a transport's error may carry the request, key and payload included.
@@ -461,10 +471,19 @@ export class Strybok {
       if (status === 429) {
         throw new StrybokRateLimitedError(parseRetryAfter(result.retryAfter, this.now()));
       }
+      // 422 IDEMPOTENCY_KEY_REUSED included: one key with two bodies, which only a bug can cause.
       if (status === 400 || status === 413 || status === 422) {
         throw parseValidationResponse(status, result.body);
       }
       const error = new StrybokServerError(`Unexpected status ${status}`, status);
+      if (status === 409 && errorCode(result.body) === KEY_IN_USE) {
+        // An earlier attempt of this call still runs: ask again, with the same key, after the
+        // usual pause or the answer's `Retry-After` if that is longer (at most 5 seconds).
+        const seconds = parseRetryAfter(result.retryAfter, this.now()) ?? 0;
+        leastPauseMs = Math.min(seconds, MAX_KEY_IN_USE_WAIT_SECONDS) * 1000;
+        lastError = error;
+        continue;
+      }
       if (!(status >= 500)) throw error; // Client errors will not improve.
       lastError = error;
     }
@@ -701,6 +720,13 @@ function parseCreateLinkResponse(status: number, body: string): CreatedLink {
     }
   }
   throw new StrybokServerError('Malformed create link response', status);
+}
+
+/** `error.code` of an error answer, if it has one. */
+function errorCode(body: string): string | undefined {
+  const json = parseJson(body);
+  const code = isRecord(json) && isRecord(json['error']) ? json['error']['code'] : undefined;
+  return typeof code === 'string' ? code : undefined;
 }
 
 /** Reads `error.message` and `error.details.issues` of a 400, 413 or 422 answer, if present. */

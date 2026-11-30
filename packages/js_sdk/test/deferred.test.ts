@@ -274,7 +274,12 @@ describe('finding the click id in a pasted text', () => {
     [`http://${host}/invite777?strybok_click=${clickId}`, null],
     [`https://${host}:8443/invite777?strybok_click=${clickId}`, null],
     [`https://user@${host}/invite777?strybok_click=${clickId}`, null],
-    [`https://${host}/a/b?strybok_click=${clickId}`, null],
+    // Links without an API call too, with or without parameterLinks (decision 0045).
+    [`https://${host}/a/b?strybok_click=${clickId}`, clickId],
+    [`https://${host}/?link=https%3A%2F%2Fexample.com%2Fp&strybok_click=${clickId}`, clickId],
+    [`https://${host}/?link=https%3A%2F%2Fexample.com%2Fp%3Fstrybok_click%3D${clickId}`, null],
+    [`https://${host}/favicon.ico?strybok_click=${clickId}`, null],
+    [`https://${host}/a/../b?strybok_click=${clickId}`, null],
     [`see ${pasted}`, null],
     [`strybok_click=${clickId}`, null],
     [clickId, null],
@@ -621,7 +626,12 @@ describe('Android: answers of the server', () => {
     ['deferred not true', () => redeemed({ deferred: 'true' }), 'failed'],
     ['no url', () => redeemed({ url: undefined }), 'failed'],
     ['a url on another host', () => redeemed({ url: 'https://evil.example/invite777' }), 'failed'],
-    ['a url that is not a link', () => redeemed({ url: `https://${host}/a/b` }), 'failed'],
+    ['a url that is not a link', () => redeemed({ url: `https://${host}/a/../b` }), 'failed'],
+    [
+      'a url with a reserved path',
+      () => redeemed({ url: `https://${host}/favicon.ico` }),
+      'failed',
+    ],
     ['a url that is not https', () => redeemed({ url: `http://${host}/invite777` }), 'failed'],
     ['204', () => response(204), 'failed'],
     ['302', () => response(302), 'failed'],
@@ -634,6 +644,18 @@ describe('Android: answers of the server', () => {
     expect(launched.server.redeems).toHaveLength(1); // Never retried.
     expect(launched.links).toEqual([]);
     expect(launched.errors).toEqual([]);
+  });
+
+  it.each([
+    ['a path link of several segments', `https://${host}/a/b?id=7`],
+    ['a Firebase long link', `https://${host}/?link=https%3A%2F%2Fexample.com%2Fa%2Fb`],
+  ])('delivers an answer whose url is %s, without parameterLinks', async (_name, url) => {
+    const launched = android();
+    launched.server.onRedeem = () => redeemed({ url });
+    await run(launched);
+    expect(launched.sdk.parameterLinks).toBeNull();
+    expect(launched.sdk.deferredLinkStatus).toBe('delivered');
+    expect(launched.links).toEqual([{ ...deferredLink, url }]);
   });
 
   it('reads payload and campaign as for resolving', async () => {

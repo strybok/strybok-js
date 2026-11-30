@@ -38,10 +38,10 @@ its whole API.
 ## 2. Add the package
 
 ```sh
-npm install @strybok/js@^0.4.0
+npm install @strybok/js@^0.5.0
 ```
 
-This guide describes 0.4.0. The package is ESM only, has no dependencies and needs these from
+This guide describes 0.5.0. The package is ESM only, has no dependencies and needs these from
 the runtime: `Promise`, `setTimeout`, `JSON`, `encodeURIComponent`, and either a global `fetch`
 or the `fetch` option. `AbortController` and `crypto.getRandomValues` are used when they exist.
 It does not use the `URL` class.
@@ -173,7 +173,9 @@ allowed and do not decide whether a URL is accepted. Of the query only the five 
 parameters are sent to the API ([Campaign values](#campaign-values)); the rest of it and the
 fragment are **never sent**. With the `parameterLinks` option route paths and Firebase long links
 are accepted too, and the configured payload keys are sent with them:
-[Links without an API call](#links-without-an-api-call-optional).
+[Links without an API call](#links-without-an-api-call-optional). A deferred link (restored after
+an install) is checked by those wider rules whether or not the option is set:
+[Deferred links](#deferred-links-optional).
 
 The check uses a small strict parser of its own instead of the runtime's `URL` class, which is
 incomplete in some runtimes. It does not normalise anything and rejects what a lenient parser
@@ -328,11 +330,13 @@ const transport: FetchLike = async (url, { method, headers, body, signal }) => {
 ```
 
 Only `status` and `text()` of the response are used, plus `headers.get('Retry-After')` when the
-response has `headers` (optional; it fills `retryAfterSeconds` of a rate-limited `createLink`).
+response has `headers` (optional; it fills `retryAfterSeconds` of a rate-limited `createLink`,
+and from the next release sets the pause before `createLink` retries a `409`).
 The SDK sends three kinds of request: `GET .../v1/public/resolve?url=...` with
 `Accept: application/json`, `POST .../v1/public/events` with a JSON string body, and, only when
 you call `createLink`, `POST .../v1/public/links` with a JSON string body and the `X-Strybok-Key`
-header. `signal` is an `AbortSignal` (when the
+header (from the next release also `Idempotency-Key`; pass every header on unchanged). `signal`
+is an `AbortSignal` (when the
 runtime has `AbortController`) that is aborted on timeout and on `dispose()`; a transport that
 ignores it still times out correctly, the request is just not cancelled.
 
@@ -377,6 +381,12 @@ for those route patterns. Never put a secret API key (`lb_…`) into an app.
   start.
 - It uses the same `timeoutMs`, `maxRetries` and `retryDelayMs` as resolving: timeouts, network
   errors and 5xx are retried with an identical request, 4xx (including 429) never.
+- From the next release (not published yet): every attempt of one call sends the same random
+  `Idempotency-Key`, so a retry after a lost answer gets the first link back instead of a second
+  one, and a `409 IDEMPOTENCY_KEY_IN_USE` (the first attempt still runs) is retried too, within
+  `maxRetries`. When the attempts run out it rejects with `StrybokServerError` (`statusCode`
+  409): let the user try again. Without `crypto.getRandomValues` (React Native without a
+  polyfill) the key comes from `Math.random`. Rules: [SDK contract](./sdk-contract.md#creating-links).
 - After `dispose()` it rejects with a plain `Error`.
 
 It rejects with a `StrybokError`; these errors are never passed to `onError`, which is for
@@ -473,8 +483,8 @@ The owner can let any address of the app's link hosts open a route without creat
 first (dashboard: Setup → Links without an API call): **path links** such as
 `https://my-app.strybok.link/product/42?id=7`, and **Firebase long links**
 `https://my-app.strybok.link/?link=https://example.com/product/42&apn=…`. Without the SDK option
-the SDK ignores a path of several segments and a long link (nothing is delivered, no request is
-made) and resolves a one-segment path without its payload, as 0.3.0 did.
+the SDK ignores a tapped path of several segments and a tapped long link (nothing is delivered,
+no request is made) and resolves a one-segment path without its payload, as 0.3.0 did.
 
 To receive them, pass `parameterLinks` (new in 0.4.0). Copy its value from `parameterLinks` of
 the application's integration guide (`GET /v1/apps/:appId/integration`, also shown on the
@@ -510,7 +520,12 @@ strybok.onLink((link) => {
   sending the keys they know until your next release. Invalid keys (more than 20, one twice, not
   1–40 characters of `A–Z a–z 0–9 _ . -`, `utm_…`, `st`, `sd`, `si`, `strybok_click`) make the
   constructor throw.
-- **Deferred links** are unchanged: they restore only links you created, with one slug.
+- **Deferred links** restore path links and long links too, from 0.5.0 and **with or without
+  this option**: the server offers deferred links for them as well. The `url` of the server's
+  answer and the pasted link are checked by the rules above, only the click id is sent, and the
+  delivered link has the route, payload and campaign of the answer
+  ([Deferred links](#deferred-links-optional)). Older versions restore only links whose path has
+  one segment.
 
 The exact rules, with the shared test vectors every SDK runs:
 [SDK contract](./sdk-contract.md#links-without-an-api-call). Unit-tested only; not verified on a
@@ -550,6 +565,15 @@ A restored link arrives through `onLink` like any other, with `isDeferred: true`
 `ResolvedLink` has `isDeferred` and `isProbabilisticMatch` (both `false` for ordinary links).
 `getInitialLink()` never returns a deferred link, no `app_open` event is sent for it, and
 nothing about the check is ever reported to `onError`.
+
+Which links can be restored: a link you created (one slug) and, from 0.5.0, a path link
+(`https://my-app.strybok.link/product/42?id=7`) or a Firebase long link, **with or without**
+`parameterLinks` (decision 0045). The link's `url`
+is the one in the server's answer, and its `routePath`, `payload` and `campaign` are the
+answer's, never read from the URL. An answer whose `url` is not a link of the app (another host,
+`/favicon.ico`, `//`, a `..` segment, `http:`) is refused: status `failed`, nothing is
+delivered. Older versions restore only links whose path has one segment. Unit-tested only; not
+verified on a device.
 
 ### Android: install referrer
 
@@ -609,8 +633,9 @@ consent screen; that runs the check once.
 ### iOS: the pasted link
 
 The App Store passes nothing to a newly installed app. With the owner's "copy and paste the
-link" option the visitor copies the link on a page before the App Store; in your app, a paste
-button of yours hands the text over:
+link" option the visitor copies the link on a page before the App Store — the link itself with
+a click id, such as `https://my-app.strybok.link/invite777?strybok_click=dc_…` or, from 0.5.0,
+a path link or long link with one; in your app, a paste button of yours hands the text over:
 
 ```ts
 const result = await strybok.redeemPastedLink(pastedText);
@@ -686,6 +711,7 @@ whatever the options say.
 | Link opens the browser/store instead of the app | Native association is not verified: see the [Android](./android.md) and [iOS](./ios.md) guides. The SDK is not involved at this point.       |
 | App opens but nothing happens                   | Does your `LinkSource` receive the URL at all? Host missing from `allowedHosts`? What does `onError` report? Is the API reachable?           |
 | A path link or long link is ignored             | `parameterLinks` is not set (or the SDK is older than 0.4.0): see [Links without an API call](#links-without-an-api-call-optional).          |
+| A deferred path or long link is not restored    | The SDK is older than 0.5.0: it restores only links whose path has one segment (Android: status `failed`; iOS: `notOurs`).                   |
 | `StrybokNetworkError` only inside a WebView     | CORS: see section 5.                                                                                                                         |
 | The constructor throws about `fetch`            | The runtime has no global `fetch`; pass the `fetch` option.                                                                                  |
 | Screen opens twice                              | Two `Strybok` instances, or your framework's own deep-link handling also reacts to the URL.                                                  |

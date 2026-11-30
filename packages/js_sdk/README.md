@@ -84,7 +84,9 @@ const strybok = new Strybok({
 
 The server decides which routes are allowed; the delivered link has the `routePath` and `payload`
 it read, never the tapped path. Of the query only the configured keys and the `utm_*` values are
-sent. Without the option the SDK accepts and sends exactly what 0.3.0 did. Guide:
+sent. Without the option the SDK accepts and sends for tapped links exactly what 0.3.0 did.
+Deferred links do not need it: from 0.5.0 they restore path links and long links either way.
+Guide:
 [`docs/javascript.md`](../../docs/javascript.md#links-without-an-api-call-optional).
 
 ## Deferred links (optional)
@@ -108,13 +110,19 @@ A restored link arrives through `onLink` with `isDeferred: true` (and `isProbabi
 true` when it was guessed — never open anything personal on the strength of such a link). It is
 never returned by `getInitialLink()`, a normal link always wins over it, and it is delivered at
 most once per installation. `deferredLinkStatus` / `onDeferredLinkStatus` show what the check
-did. Guide, costs and limits:
+did.
+
+From 0.5.0 a restored link may also be a path link or a Firebase long link, with or without
+`parameterLinks`: the server offers deferred links for them too. Only the click id is sent, and
+the delivered link has the route and payload of the server's answer. Older versions restore only
+links whose path has one segment. Unit-tested only; never run on a device. Guide, costs and
+limits:
 [`docs/javascript.md`](../../docs/javascript.md#deferred-links-optional).
 
 ## Install
 
 ```sh
-npm install @strybok/js@^0.4.0
+npm install @strybok/js@^0.5.0
 ```
 
 ## Development

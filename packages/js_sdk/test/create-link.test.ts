@@ -1,6 +1,6 @@
 // `createLink`: every row of the tables in "Creating links" of the SDK contract
 // (docs/sdk-contract.md).
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   RouteNotAllowedError,
   Strybok,
@@ -29,6 +29,36 @@ const created = {
   routePath: '/product/42',
   url: `https://${host}/aB3xY9`,
 };
+
+/** `Idempotency-Key` as the SDK sends it: a lower-case random UUID v4 in quotes. */
+const KEY = /^"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"$/;
+
+/** The answers of the API to a key that is in use or was used for another request (decision 0037). */
+const keyInUse = (retryAfter = '0') =>
+  json(
+    409,
+    {
+      error: {
+        code: 'IDEMPOTENCY_KEY_IN_USE',
+        message:
+          'A request with this Idempotency-Key is still being processed. Send it again in a moment.',
+        details: { retryAfterSeconds: 1 },
+      },
+    },
+    { 'Retry-After': retryAfter },
+  );
+const keyReused = () =>
+  json(422, {
+    error: {
+      code: 'IDEMPOTENCY_KEY_REUSED',
+      message:
+        'This Idempotency-Key was already used for a different request. Send a new key with every new request.',
+    },
+  });
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 type Answer = FetchResponseLike | Promise<FetchResponseLike>;
 
@@ -117,6 +147,7 @@ describe('createLink: request', () => {
       'Content-Type': 'application/json',
       Accept: 'application/json',
       'X-Strybok-Key': clientKey,
+      'Idempotency-Key': expect.stringMatching(KEY),
     });
     expect(JSON.parse(init.body!)).toEqual({
       routePath: '/product/42',
@@ -604,10 +635,162 @@ describe('createLink: timeout and retries', () => {
   });
 
   it('never retries 4xx answers, including 429', async () => {
-    for (const status of [400, 401, 403, 404, 413, 422, 429]) {
+    for (const status of [400, 401, 403, 404, 409, 413, 422, 429]) {
       const api = new Api(() => response(status));
       await failure(sdk(api, { maxRetries: 5 }).createLink('/product/42'));
       expect(api.calls, String(status)).toHaveLength(1);
+    }
+  });
+});
+
+describe('createLink: Idempotency-Key', () => {
+  const keys = (api: Api) => api.calls.map((call) => call.init.headers['Idempotency-Key']);
+
+  it('sends a random UUID v4 as a quoted string', async () => {
+    const api = new Api();
+    await sdk(api).createLink('/product/42');
+    expect(keys(api)).toEqual([expect.stringMatching(KEY)]);
+  });
+
+  it('sends the same key on every attempt of one call', async () => {
+    const api = new Api((attempt) =>
+      attempt === 1
+        ? response(503)
+        : attempt === 2
+          ? never()
+          : attempt === 3
+            ? Promise.reject(new TypeError('Failed to fetch'))
+            : json(201, created),
+    );
+    expect(await sdk(api, { timeoutMs: 15, maxRetries: 3 }).createLink('/product/42')).toEqual(
+      created,
+    );
+    const sent = keys(api);
+    expect(sent).toHaveLength(4);
+    expect(sent[0]).toMatch(KEY);
+    expect(new Set(sent).size).toBe(1);
+  });
+
+  it('sends a new key with every call, also for the same content', async () => {
+    const api = new Api();
+    const strybok = sdk(api);
+    await strybok.createLink('/product/42', { title: 'Red shoes' });
+    await strybok.createLink('/product/42', { title: 'Red shoes' });
+    await Promise.all([strybok.createLink('/a'), strybok.createLink('/a')]);
+    const sent = keys(api);
+    expect(sent).toHaveLength(4);
+    for (const key of sent) expect(key).toMatch(KEY);
+    expect(new Set(sent).size).toBe(4);
+  });
+
+  it('retries 409 IDEMPOTENCY_KEY_IN_USE with the same key and returns the answer', async () => {
+    const api = new Api((attempt) => (attempt === 1 ? keyInUse() : json(201, created)));
+    expect(await sdk(api).createLink('/product/42')).toEqual(created);
+    expect(api.calls).toHaveLength(2);
+    expect(new Set(keys(api)).size).toBe(1);
+    expect(api.calls[1]!.init.body).toBe(api.calls[0]!.init.body);
+  });
+
+  it('accepts the replayed answer of an earlier attempt, 201 or 200', async () => {
+    for (const status of [201, 200]) {
+      const api = new Api((attempt) =>
+        attempt === 1 ? response(502) : json(status, created, { 'Idempotent-Replayed': 'true' }),
+      );
+      expect(await sdk(api).createLink('/product/42')).toEqual(created);
+      expect(new Set(keys(api)).size).toBe(1);
+    }
+  });
+
+  it('counts a 409 IDEMPOTENCY_KEY_IN_USE against maxRetries, then reports Server (409)', async () => {
+    const api = new Api(() => keyInUse());
+    const error = await failure(sdk(api).createLink('/product/42'));
+    expect(error).toBeInstanceOf(StrybokServerError);
+    expect((error as StrybokServerError).statusCode).toBe(409);
+    expect(api.calls).toHaveLength(3);
+    expect(new Set(keys(api)).size).toBe(1);
+
+    const mixed = new Api((attempt) => (attempt === 1 ? response(500) : keyInUse()));
+    const last = await failure(sdk(mixed, { maxRetries: 1 }).createLink('/product/42'));
+    expect((last as StrybokServerError).statusCode).toBe(409);
+    expect(mixed.calls).toHaveLength(2);
+
+    const none = new Api(() => keyInUse());
+    await failure(sdk(none, { maxRetries: 0 }).createLink('/product/42'));
+    expect(none.calls).toHaveLength(1);
+  });
+
+  it('does not retry a 409 with another code or without one', async () => {
+    for (const body of [
+      JSON.stringify({ error: { code: 'CONFLICT', message: 'No' } }),
+      JSON.stringify({ error: { code: 42 } }),
+      JSON.stringify({ code: 'IDEMPOTENCY_KEY_IN_USE' }),
+      'IDEMPOTENCY_KEY_IN_USE',
+      '',
+    ]) {
+      const api = new Api(() => response(409, body));
+      const error = await failure(sdk(api, { maxRetries: 3 }).createLink('/product/42'));
+      expect(error, body).toBeInstanceOf(StrybokServerError);
+      expect((error as StrybokServerError).statusCode).toBe(409);
+      expect(api.calls, body).toHaveLength(1);
+    }
+  });
+
+  it('waits the Retry-After of a 409 when it is longer than the usual pause', async () => {
+    vi.useFakeTimers();
+    const api = new Api((attempt) => (attempt === 1 ? keyInUse('2') : json(201, created)));
+    const pending = sdk(api, { retryDelayMs: 400, timeoutMs: 5000 }).createLink('/product/42');
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(api.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(api.calls).toHaveLength(2);
+    expect(await pending).toEqual(created);
+  });
+
+  it('keeps the usual pause when it is longer than the Retry-After of a 409', async () => {
+    vi.useFakeTimers();
+    const api = new Api((attempt) => (attempt === 1 ? keyInUse('1') : json(201, created)));
+    const pending = sdk(api, { retryDelayMs: 3000, timeoutMs: 5000 }).createLink('/product/42');
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(api.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(api.calls).toHaveLength(2);
+    expect(await pending).toEqual(created);
+  });
+
+  it('waits at most 5 seconds for the Retry-After of a 409', async () => {
+    vi.useFakeTimers();
+    for (const retryAfter of ['3600', 'Wed, 21 Oct 2099 07:28:00 GMT']) {
+      const api = new Api((attempt) => (attempt === 1 ? keyInUse(retryAfter) : json(201, created)));
+      const pending = sdk(api, { retryDelayMs: 1, timeoutMs: 5000 }).createLink('/product/42');
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(api.calls, retryAfter).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(api.calls, retryAfter).toHaveLength(2);
+      expect(await pending).toEqual(created);
+    }
+  });
+
+  it('maps 422 IDEMPOTENCY_KEY_REUSED to Validation without retrying', async () => {
+    const api = new Api(() => keyReused());
+    const error = (await failure(
+      sdk(api, { maxRetries: 3 }).createLink('/product/42'),
+    )) as StrybokValidationError;
+    expect(error).toBeInstanceOf(StrybokValidationError);
+    expect(error.statusCode).toBe(422);
+    expect(error.message).toBe(
+      'This Idempotency-Key was already used for a different request. Send a new key with every new request.',
+    );
+    expect(error.issues).toEqual([]);
+    expect(api.calls).toHaveLength(1);
+  });
+
+  it('keeps the key out of errors', async () => {
+    for (const answer of [() => keyInUse(), () => keyReused(), () => response(500)]) {
+      const api = new Api(answer);
+      const error = await failure(sdk(api).createLink('/product/42'));
+      const key = (api.calls[0]!.init.headers['Idempotency-Key'] ?? '').replace(/"/g, '');
+      expect(key).not.toBe('');
+      expect(dump(error)).not.toContain(key);
     }
   });
 });
@@ -720,6 +903,7 @@ describe('createLink: independent of the start path', () => {
       fetch: (url, init) => {
         urls.push(url);
         expect(init.headers['X-Strybok-Key']).toBeUndefined();
+        expect(init.headers['Idempotency-Key']).toBeUndefined();
         return Promise.resolve(
           url.endsWith('/v1/public/events')
             ? response(202)

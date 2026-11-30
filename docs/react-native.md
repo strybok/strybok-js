@@ -34,10 +34,10 @@ JavaScript, no native module, so there is nothing to link and no Expo config plu
 ## 2. Add the package
 
 ```sh
-npm install @strybok/react-native@^0.4.0
+npm install @strybok/react-native@^0.5.0
 ```
 
-This guide describes 0.4.0. Peer dependencies: `react` and `react-native` 0.65 or newer (the
+This guide describes 0.5.0. Peer dependencies: `react` and `react-native` 0.65 or newer (the
 SDK also falls back to the older `Linking.removeEventListener`). The packages are ESM with an
 `exports` map; Metro resolves the main entry through `main` in any case.
 
@@ -375,6 +375,12 @@ for those route patterns. Never put a secret API key (`lb_…`) into an app.
   start.
 - Timeouts, network errors and 5xx are retried like resolving (`timeoutMs`, `maxRetries`,
   `retryDelayMs`); 4xx, including 429, never.
+- From the next release (not published yet): every attempt of one call sends the same random
+  `Idempotency-Key`, so a retry after a lost answer gets the first link back instead of a second
+  one, and a `409 IDEMPOTENCY_KEY_IN_USE` (the first attempt still runs) is retried too, within
+  `maxRetries`; when the attempts run out it rejects with `StrybokServerError` (`statusCode` 409).
+  Without `react-native-get-random-values` (or another `crypto.getRandomValues`) the key comes
+  from `Math.random`, which is good enough for it.
 
 It rejects with a `StrybokError`; these errors never reach `onError` and never contain the client
 key or the payload.
@@ -408,7 +414,7 @@ users: links are queued until it mounts.
 
 After a link is delivered the SDK sends one best-effort `app_open` event
 (`POST /v1/public/events`) containing a random event id, the link id, the platform
-(`ios`/`android`), the SDK version (`0.4.0+react-native`) and the link's campaign values when it has
+(`ios`/`android`), the SDK version (`0.5.0+react-native`) and the link's campaign values when it has
 any, and no device identifiers. It never
 delays navigation and all failures are ignored. Disable it with `reportAppOpens: false`.
 
@@ -471,8 +477,8 @@ The owner can let any address of the app's link hosts open a route without creat
 first (dashboard: Setup → Links without an API call): **path links** such as
 `https://my-app.strybok.link/product/42?id=7`, and **Firebase long links**
 `https://my-app.strybok.link/?link=https://example.com/product/42&apn=…`. Without the option the
-SDK ignores a path of several segments and a long link, and resolves a one-segment path without
-its payload, as 0.3.0 did.
+SDK ignores a tapped path of several segments and a tapped long link, and resolves a one-segment
+path without its payload, as 0.3.0 did.
 
 To receive them, pass `parameterLinks` (new in 0.4.0) to `createStrybok`. Copy its value from
 `parameterLinks` of the application's integration guide (`GET /v1/apps/:appId/integration`, also
@@ -492,10 +498,12 @@ useStrybokLink(strybok, (link) => openLink(link));
 
 The delivered link has the route and payload the server read (never the tapped path); only the
 configured keys and the `utm_*` values of the query are sent; an address that is no link reaches
-`onError` as `LinkNotFoundError`; invalid keys make `createStrybok` throw; deferred links are
-unchanged. Details: [JavaScript core guide](./javascript.md#links-without-an-api-call-optional);
-the exact rules: [SDK contract](./sdk-contract.md#links-without-an-api-call). Unit-tested only;
-not verified on a device.
+`onError` as `LinkNotFoundError`; invalid keys make `createStrybok` throw. Deferred links do not
+need the option: from 0.5.0 they restore path links and long links with or without it (older
+versions only links whose path has one segment). Details:
+[JavaScript core guide](./javascript.md#links-without-an-api-call-optional); the exact rules:
+[SDK contract](./sdk-contract.md#links-without-an-api-call). Unit-tested only; not verified on a
+device.
 
 ## Deferred links (optional)
 
@@ -536,7 +544,11 @@ export const strybok = createStrybok({
 
 A store shaped like AsyncStorage (`getItem`/`setItem` returning promises) can be passed as it
 is; for anything else wrap it in those two functions. A restored link arrives in `onLink` /
-`useStrybokLink` with `isDeferred: true`, never from `getInitialLink()`.
+`useStrybokLink` with `isDeferred: true`, never from `getInitialLink()`. From 0.5.0 it may be a
+link you created, a path link or a Firebase long link, with or without `parameterLinks`, with the
+route and payload of the server's answer; older versions restore only links whose path has one
+segment ([which links](./javascript.md#deferred-links-optional)). Unit-tested only; not verified
+on a device.
 
 ### Android: obtaining the Play install referrer
 
@@ -674,6 +686,7 @@ check did; see the [status table](./javascript.md#status).
 | iOS: app opens but no link arrives                          | `RCTLinkingManager` forwarding of `continueUserActivity` is missing in `AppDelegate` (bare React Native).                                                                         |
 | App opens but nothing happens                               | Host missing from `allowedHosts`; `onError` output; API reachable from the device? Is the component that calls `useStrybokLink` mounted?                                          |
 | A path link or long link is ignored                         | `parameterLinks` is not set (or the SDK is older than 0.4.0): see [Links without an API call](#links-without-an-api-call-optional).                                               |
+| A deferred path or long link is not restored                | The SDK is older than 0.5.0: it restores only links whose path has one segment (Android: status `failed`; iOS: `notOurs`).                                                        |
 | Screen opens twice, or an "unmatched route" screen appears  | The Strybok host is also in React Navigation's `linking.prefixes`, or Expo Router handles the URL too; or you navigate from both `getInitialLink()` and a listener of your own.   |
 | The launch link is handled again after a JS reload          | `Linking.getInitialURL()` keeps returning the launch URL for the life of the process, and a reload creates a new SDK instance. Development only; keep one instance in production. |
 | Works on tap in Notes/Messages, not from Instagram/Telegram | In-app browsers often do not hand links to apps. Users get the fallback page with a manual button.                                                                                |

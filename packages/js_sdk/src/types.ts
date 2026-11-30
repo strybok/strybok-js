@@ -195,8 +195,9 @@ export interface FetchRequestInit {
 export interface FetchResponseLike {
   readonly status: number;
   /**
-   * Response headers. Optional, and only `Retry-After` of a 429 answer to `createLink` is read;
-   * without it `StrybokRateLimitedError.retryAfterSeconds` is `undefined`.
+   * Response headers. Optional, and only `Retry-After` of a 429 or a 409 answer to `createLink`
+   * is read; without it `StrybokRateLimitedError.retryAfterSeconds` is `undefined` and a retry
+   * after a 409 waits only the usual pause.
    */
   readonly headers?: { get(name: string): string | null | undefined } | null;
   text(): Promise<string>;
@@ -220,8 +221,9 @@ export interface StrybokOptions {
    *
    * Copy the value of `parameterLinks` from the integration guide; it is `null` while the owner
    * has both kinds switched off, and then leave this option out. Default: not set (`null` means
-   * the same), and the SDK accepts and sends exactly what 0.3.0 did. An invalid value makes the
-   * constructor throw. Deferred links keep accepting only one-slug links.
+   * the same), and for tapped links the SDK accepts and sends exactly what 0.3.0 did. An invalid
+   * value makes the constructor throw. Deferred links do not need the option: from 0.5.0 a
+   * restored link may be a path link or a long link with or without it.
    */
   parameterLinks?: ParameterLinksOptions | null;
 
@@ -247,8 +249,9 @@ export interface StrybokOptions {
   timeoutMs?: number;
 
   /**
-   * Extra attempts after a timeout, network error or 5xx. Resolving is an idempotent GET and
-   * creating a link returns the existing one for identical content, so retrying is safe. 4xx
+   * Extra attempts after a timeout, network error or 5xx, and for `createLink` after a
+   * `409 IDEMPOTENCY_KEY_IN_USE`. Resolving is an idempotent GET, and every attempt of one
+   * `createLink` call sends the same `Idempotency-Key`, so retrying is safe. Other 4xx
    * responses are never retried. Default 2.
    */
   maxRetries?: number;
@@ -273,7 +276,7 @@ export interface StrybokOptions {
 
   /**
    * Overrides the SDK version sent with `app_open` events. Meant for adapters built on this core
-   * (they append their name, e.g. `0.4.0+react-native`); at most 32 characters of `[0-9A-Za-z.+-]`.
+   * (they append their name, e.g. `0.5.0+react-native`); at most 32 characters of `[0-9A-Za-z.+-]`.
    */
   sdkVersion?: string;
 

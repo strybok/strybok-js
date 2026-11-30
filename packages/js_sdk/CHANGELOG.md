@@ -1,3 +1,38 @@
+## 0.5.0
+
+- Deferred links of links without an API call (decision 0045). The server now offers deferred
+  links for path links and Firebase long links too, and the SDK accepts them **with or without
+  `parameterLinks`**: the `url` of a redeem or match answer and the text passed to
+  `redeemPastedLink` may be a link with one slug, a route path (`https://<host>/product/42?id=7`)
+  or a long link (`https://<host>/?link=…`), by the rules the option applies to tapped links. A
+  `url` on a host outside `allowedHosts`, a reserved path such as `/favicon.ico`, a path with
+  `//` or a dot segment, or `http:` is still refused: status `failed`, nothing delivered.
+- In a pasted text the click id is the first `strybok_click` of the URL's own query. For a long
+  link that is a parameter next to `link`, never one inside the deep link; a text whose only id
+  is inside the deep link is `notOurs`, and nothing is sent.
+- Only the click id is sent, as before. The delivered link has `url` = the answer's `url` and the
+  `routePath`, `payload` and `campaign` of the answer, never read from the URL.
+- Older versions deliver only deferred links whose path has one segment. For a path link of
+  several segments or a long link, Android ends with `failed` (the id is used up), and on iOS
+  the pasted link is `notOurs` and nothing is sent.
+- Tapped links and statuses are as in 0.4.0; `createLink` changes as below. Unit-tested only:
+  never run on a device or against the production API.
+- `createLink` sends an `Idempotency-Key` (decision 0037): a random UUID v4, made once per call
+  and sent as a quoted string with every attempt of that call — the first one and each retry —
+  and with no other request. A retry that reaches the service while the first attempt still
+  runs, or after its answer was lost, gets the link of that attempt instead of a second one.
+- `409 IDEMPOTENCY_KEY_IN_USE` (an earlier attempt of the call still runs) is retried like a
+  5xx: it counts against `maxRetries`, and the pause before the next attempt is the usual one or
+  the answer's `Retry-After` when that is longer, at most 5 seconds. When the attempts run out
+  the error is `StrybokServerError` with `statusCode` 409. A 409 with another code is still not
+  retried. A browser or WebView `fetch` cannot read `Retry-After` from the API (it is not
+  exposed to other origins), so there the pause is the usual one.
+- `422 IDEMPOTENCY_KEY_REUSED` (one key with two different bodies, which the SDK never sends) is
+  a `StrybokValidationError` with the service's message, not retried.
+- Where `crypto.getRandomValues` is missing (React Native without a polyfill) the key comes from
+  `Math.random`, as event ids do.
+- Unit-tested only: never run on a device or against the production API.
+
 ## 0.4.0
 
 - Links without an API call, optional and off by default: the new option
